@@ -3,6 +3,7 @@ pub mod commands;
 pub mod context;
 pub mod groq;
 pub mod injector;
+pub mod smart_edit;
 pub mod state;
 pub mod vocabulary;
 
@@ -13,7 +14,7 @@ use tauri::{
     tray::TrayIconBuilder,
     Emitter, Manager,
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
 
 pub use std::sync::atomic::Ordering;
 use std::sync::Mutex;
@@ -120,6 +121,8 @@ pub fn run() {
                     };
 
                     if event.state() == ShortcutState::Pressed {
+                        crate::injector::suppress_alt_menu_activation();
+
                         // Check if API key is configured
                         let has_api_key = {
                             let guard = state.custom_api_key.lock().ok().and_then(|g| g.clone());
@@ -148,36 +151,74 @@ pub fn run() {
                                 *guard = Some(Instant::now());
                             }
 
-                            // Save target window before showing overlay
+                            // 1. Save target window before touching overlay or losing focus
                             crate::injector::save_active_foreground_window();
 
-                            // Capture active app context if enabled
+                            // 2. Start audio recording IMMEDIATELY with 0ms delay so not a single syllable is missed
+                            let handle_rec = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state_rec = handle_rec.state::<AppState>();
+                                if let Err(e) = start_recording(handle_rec.clone(), state_rec.clone()).await {
+                                    eprintln!("Start recording error: {}", e);
+                                    state_rec.is_recording.store(false, Ordering::SeqCst);
+                                }
+                            });
+
+                            // 3. Capture active app context if enabled
+                            let ctx = crate::context::get_active_app_context();
                             if state.context_aware_enabled.load(Ordering::SeqCst) {
-                                let ctx = crate::context::get_active_app_context();
                                 if let Ok(mut guard) = state.active_app_context.lock() {
-                                    *guard = Some(ctx);
+                                    *guard = Some(ctx.clone());
                                 }
                             }
+                            let is_terminal = ctx.app_category == "terminal";
 
-                            if let Some(window) = app.get_webview_window("main") {
-                                commands::apply_pure_window_attributes(&window);
-                                let handle_sz = app.clone();
-                                let mode_sz = mode.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    let _ = commands::sync_window_size(handle_sz, mode_sz).await;
-                                });
-                                let _ = window.show();
-                                commands::apply_pure_window_attributes(&window);
-                                let _ = app.emit("ui-state", "recording");
-                                let handle = app.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    let state = handle.state::<AppState>();
-                                    if let Err(e) = start_recording(handle.clone(), state.clone()).await {
-                                        eprintln!("Start recording error: {}", e);
-                                        state.is_recording.store(false, Ordering::SeqCst);
+                            let handle = app.clone();
+                            let mode_sz = mode.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state = handle.state::<AppState>();
+
+                                // 4. Capture selected text for Smart Edit mode
+                                let capture = crate::smart_edit::capture_selected_text(is_terminal).await;
+                                let has_selection = capture.selected_text.is_some();
+
+                                if has_selection {
+                                    state.is_smart_edit.store(true, Ordering::SeqCst);
+                                    if let Ok(mut sel) = state.active_selected_text.lock() {
+                                        *sel = capture.selected_text.clone();
                                     }
-                                });
-                            }
+                                    if let Ok(mut base) = state.last_base_text.lock() {
+                                        *base = capture.selected_text.clone();
+                                    }
+                                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
+                                        *snap = capture.previous_clipboard;
+                                    }
+                                } else {
+                                    state.is_smart_edit.store(false, Ordering::SeqCst);
+                                    if let Ok(mut sel) = state.active_selected_text.lock() {
+                                        *sel = None;
+                                    }
+                                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
+                                        *snap = None;
+                                    }
+                                }
+
+                                // 5. Now display overlay HUD
+                                if let Some(window) = handle.get_webview_window("main") {
+                                    commands::apply_pure_window_attributes(&window);
+                                    let _ = commands::sync_window_size(handle.clone(), mode_sz).await;
+                                    let _ = window.show();
+                                    commands::apply_pure_window_attributes(&window);
+
+                                    let preview = capture.selected_text.as_ref().map(|t| t.chars().take(80).collect::<String>());
+                                    let _ = handle.emit("ui-state", serde_json::json!({
+                                        "state": "recording",
+                                        "mode": if has_selection { "smart_edit" } else { "dictate" },
+                                        "hasSelection": has_selection,
+                                        "selectionPreview": preview,
+                                    }));
+                                }
+                            });
                         } else {
                             // Interactive Mode (Toggle-To-Start / Toggle-To-Stop)
                             if is_currently_recording {
@@ -190,7 +231,12 @@ pub fn run() {
                                     }
                                 }
 
-                                let _ = app.emit("ui-state", "processing");
+                                let is_smart = state.is_smart_edit.load(Ordering::SeqCst);
+                                let _ = app.emit("ui-state", serde_json::json!({
+                                    "state": "processing",
+                                    "mode": if is_smart { "smart_edit" } else { "dictate" },
+                                }));
+
                                 let handle = app.clone();
                                 tauri::async_runtime::spawn(async move {
                                     let state = handle.state::<AppState>();
@@ -212,38 +258,78 @@ pub fn run() {
                             }
                             crate::injector::save_active_foreground_window();
 
+                            // Start audio recording immediately
+                            let handle_rec = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state_rec = handle_rec.state::<AppState>();
+                                if let Err(e) = start_recording(handle_rec.clone(), state_rec.clone()).await {
+                                    eprintln!("Start recording error: {}", e);
+                                    state_rec.is_recording.store(false, Ordering::SeqCst);
+                                }
+                            });
+
+                            let ctx = crate::context::get_active_app_context();
                             if state.context_aware_enabled.load(Ordering::SeqCst) {
-                                let ctx = crate::context::get_active_app_context();
                                 if let Ok(mut guard) = state.active_app_context.lock() {
-                                    *guard = Some(ctx);
+                                    *guard = Some(ctx.clone());
                                 }
                             }
+                            let is_terminal = ctx.app_category == "terminal";
 
-                            if let Some(window) = app.get_webview_window("main") {
-                                commands::apply_pure_window_attributes(&window);
-                                let handle_sz = app.clone();
-                                let mode_sz = mode.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    let _ = commands::sync_window_size(handle_sz, mode_sz).await;
-                                });
-                                let _ = window.show();
-                                commands::apply_pure_window_attributes(&window);
-                                let _ = app.emit("ui-state", "recording");
-                                let handle = app.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    let state = handle.state::<AppState>();
-                                    if let Err(e) = start_recording(handle.clone(), state.clone()).await {
-                                        eprintln!("Start recording error: {}", e);
-                                        state.is_recording.store(false, Ordering::SeqCst);
+                            let handle = app.clone();
+                            let mode_sz = mode.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state = handle.state::<AppState>();
+
+                                let capture = crate::smart_edit::capture_selected_text(is_terminal).await;
+                                let has_selection = capture.selected_text.is_some();
+
+                                if has_selection {
+                                    state.is_smart_edit.store(true, Ordering::SeqCst);
+                                    if let Ok(mut sel) = state.active_selected_text.lock() {
+                                        *sel = capture.selected_text.clone();
                                     }
-                                });
-                            }
+                                    if let Ok(mut base) = state.last_base_text.lock() {
+                                        *base = capture.selected_text.clone();
+                                    }
+                                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
+                                        *snap = capture.previous_clipboard;
+                                    }
+                                } else {
+                                    state.is_smart_edit.store(false, Ordering::SeqCst);
+                                    if let Ok(mut sel) = state.active_selected_text.lock() {
+                                        *sel = None;
+                                    }
+                                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
+                                        *snap = None;
+                                    }
+                                }
+
+                                if let Some(window) = handle.get_webview_window("main") {
+                                    commands::apply_pure_window_attributes(&window);
+                                    let _ = commands::sync_window_size(handle.clone(), mode_sz).await;
+                                    let _ = window.show();
+                                    commands::apply_pure_window_attributes(&window);
+
+                                    let preview = capture.selected_text.as_ref().map(|t| t.chars().take(80).collect::<String>());
+                                    let _ = handle.emit("ui-state", serde_json::json!({
+                                        "state": "recording",
+                                        "mode": if has_selection { "smart_edit" } else { "dictate" },
+                                        "hasSelection": has_selection,
+                                        "selectionPreview": preview,
+                                    }));
+                                }
+                            });
                         }
                     } else if event.state() == ShortcutState::Released {
                         if mode == "push_to_talk" {
                             if state.is_recording.load(Ordering::SeqCst) {
+                                let is_smart = state.is_smart_edit.load(Ordering::SeqCst);
                                 if let Some(window) = app.get_webview_window("main") {
-                                    let _ = app.emit("ui-state", "processing");
+                                    let _ = app.emit("ui-state", serde_json::json!({
+                                        "state": "processing",
+                                        "mode": if is_smart { "smart_edit" } else { "dictate" },
+                                    }));
                                     let handle = app.clone();
                                     tauri::async_runtime::spawn(async move {
                                         let state = handle.state::<AppState>();
@@ -261,18 +347,27 @@ pub fn run() {
                                         match stop_recording_and_process(state).await {
                                             Ok(transcript) => {
                                                 let text = transcript.trim().to_string();
-                                                if commands::is_meaningful_speech(&text) {
+                                                if commands::is_meaningful_speech(&text) && text != "(No audio detected)" && text != "(No speech detected)" {
                                                     let _ = tokio::task::spawn_blocking(move || {
                                                         let _ = copy_and_inject_text(&text);
                                                     }).await;
+
+                                                    // Keep the animated Transcribing... loader visible until the text has physically appeared in the active editor
+                                                    tokio::time::sleep(tokio::time::Duration::from_millis(450)).await;
+                                                } else {
+                                                    // Show brief gentle feedback for silence / empty voice
+                                                    let _ = handle.emit("ui-state", serde_json::json!({
+                                                        "state": "no_speech",
+                                                        "mode": if is_smart { "smart_edit" } else { "dictate" },
+                                                    }));
+                                                    tokio::time::sleep(tokio::time::Duration::from_millis(700)).await;
                                                 }
                                             }
                                             Err(err) => {
                                                 eprintln!("Processing error on shortcut release: {}", err);
+                                                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
                                             }
                                         }
-                                        // Smooth transition delay before hiding capsule
-                                        tokio::time::sleep(tokio::time::Duration::from_millis(150)).await;
                                         let _ = window.hide();
                                     });
                                 }
@@ -296,10 +391,12 @@ pub fn run() {
                 *guard = saved_mode.clone();
             }
 
-            // Dynamic Window Size & Position based on dictation mode and saved overlay position
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.hide();
-                commands::apply_pure_window_attributes(&window);
+            // Load Saved Overlay Position & Synchronize Floating HUD Dimensions
+            let saved_pos = commands::get_saved_overlay_position_str();
+            commands::save_overlay_position_str(&saved_pos);
+
+            if let Some(main_window) = app.get_webview_window("main") {
+                commands::apply_pure_window_attributes(&main_window);
                 let handle = app.handle().clone();
                 let mode_clone = saved_mode.clone();
                 tauri::async_runtime::spawn(async move {
@@ -327,11 +424,8 @@ pub fn run() {
                 }
             }
 
-            // Register Saved Global Hotkey (defaults to ScrollLock if not set)
-            let saved_hk = commands::get_saved_hotkey_str();
-            if let Some(shortcut) = parse_shortcut_str(&saved_hk) {
-                let _ = app.global_shortcut().register(shortcut);
-            }
+            // Register Saved Global Hotkeys cleanly
+            commands::sync_all_registered_hotkeys(&app.handle());
 
             // Configure Tray Menu
             let dashboard_i = MenuItem::with_id(app, "dashboard", "Open Dashboard", true, None::<&str>)?;
@@ -390,7 +484,11 @@ pub fn run() {
             import_vocabulary_preset,
             get_active_context_preview,
             set_context_aware_enabled,
-            get_context_aware_enabled
+            get_context_aware_enabled,
+            test_smart_edit_transformation,
+            retransform_smart_edit,
+            run_single_verification_test,
+            run_verification_test_suite
         ])
 
         .run(tauri::generate_context!())

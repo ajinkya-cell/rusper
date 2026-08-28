@@ -25,7 +25,7 @@ This document is a comprehensive, end-to-end testing workbook for **Rusper**. Us
 ### Test 1.1: Highlight & Shorten / Condense
 * **Target Setup**: Open Notepad or Word, type and **highlight** the following text:
   ```text
-  We are currently in the process of reviewing several different architectural options for our upcoming database migration project, and we plan to finalize our decision sometime next week.
+Can you make it shorter?
   ```
 * **🗣️ Spoken Audio**:
   > *"make it shorter and direct"*

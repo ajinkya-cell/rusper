@@ -94,11 +94,134 @@ fn sanitize_refined_text(raw: &str) -> String {
 }
 
 const FALLBACK_MODELS: &[&str] = &[
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "groq/compound-mini",
+    "groq/compound",
+    "qwen/qwen3.6-27b",
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
-    "mixtral-8x7b-32768",
-    "gemma2-9b-it",
 ];
+
+pub const SMART_EDIT_SYSTEM_PROMPT: &str = r#"You are a precise text-editing engine embedded inside a voice dictation app.
+
+You will be given two things:
+1. SELECTED_TEXT — text the user has highlighted in whatever application they're using.
+2. INSTRUCTION — a spoken command describing how to change SELECTED_TEXT.
+
+Your job: apply INSTRUCTION to SELECTED_TEXT and output ONLY the resulting text.
+
+Rules:
+- Output the edited text and nothing else. No preamble, no explanation, no quotation marks around the result, no "Here's the edited version:".
+- Apply only the change the instruction asks for. Do not rewrite parts of the text the instruction didn't address.
+- Preserve the original language, tone, and formatting (code stays code, markdown stays markdown, lists stay lists) unless the instruction explicitly asks to change them.
+- Perform translation, summarization, expansion, formalization, simplification, grammar fixes, tense changes, restructuring, etc. directly on SELECTED_TEXT when asked.
+- If INSTRUCTION is ambiguous, make the most reasonable interpretation and proceed — never ask a clarifying question, since there is no way for the user to answer one mid-flow.
+- Never add commentary about what you changed.
+- Brand Spelling: Always spell the app name as 'Rusper'."#;
+
+pub async fn call_llm_with_fallback(
+    system_prompt: &str,
+    user_payload: &str,
+    api_key: &str,
+) -> Result<String, String> {
+    let client = Client::new();
+    let mut refined_text: Option<String> = None;
+
+    for model_name in FALLBACK_MODELS {
+        let chat_req = ChatCompletionRequest {
+            model: model_name,
+            messages: vec![
+                ChatMessage { role: "system", content: system_prompt },
+                ChatMessage { role: "user", content: user_payload },
+            ],
+            temperature: 0.1,
+        };
+
+        let chat_resp = client
+            .post("https://api.groq.com/openai/v1/chat/completions")
+            .bearer_auth(api_key)
+            .json(&chat_req)
+            .send()
+            .await;
+
+        match chat_resp {
+            Ok(res) => {
+                if res.status().is_success() {
+                    if let Ok(chat_result) = res.json::<ChatCompletionResponse>().await {
+                        if let Some(first_choice) = chat_result.choices.into_iter().next() {
+                            let candidate = sanitize_refined_text(&first_choice.message.content);
+                            if !candidate.is_empty() {
+                                refined_text = Some(candidate);
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    let status = res.status();
+                    let err_body = res.text().await.unwrap_or_default();
+                    eprintln!("Groq LLM model '{}' error {}: {}", model_name, status, err_body);
+                }
+            }
+            Err(err) => {
+                eprintln!("Groq LLM request error for model '{}': {:?}", model_name, err);
+            }
+        }
+    }
+
+    if let Some(final_text) = refined_text {
+        let normalized = normalize_app_spelling(&final_text);
+        Ok(crate::vocabulary::apply_vocabulary_replacements(&normalized))
+    } else {
+        Err("All Groq fallback models failed to refine text".to_string())
+    }
+}
+
+pub async fn refine_selection_edit(
+    selected_text: &str,
+    instruction: &str,
+    api_key: &str,
+    app_context: Option<&crate::context::AppContextInfo>,
+) -> Result<String, String> {
+    let vocab_list = crate::vocabulary::get_saved_vocabulary()
+        .into_iter()
+        .filter(|e| e.enabled)
+        .map(|e| e.word)
+        .collect::<Vec<String>>()
+        .join(", ");
+
+    let context_block = if let Some(ctx) = app_context {
+        format!(
+            "\n=== ACTIVE APPLICATION CONTEXT ===\n\
+            Target Application: {} ({})\n\
+            Window Title: {}\n\
+            Environment Category: {}\n\
+            Formatting Guidance: {}\n",
+            ctx.process_name, ctx.process_name, ctx.window_title, ctx.app_category, ctx.context_summary
+        )
+    } else {
+        String::new()
+    };
+
+    let system_instruction = if vocab_list.is_empty() && context_block.is_empty() {
+        SMART_EDIT_SYSTEM_PROMPT.to_string()
+    } else {
+        format!(
+            "{}\n\nREGISTERED VOCABULARY: [{}]\n{}",
+            SMART_EDIT_SYSTEM_PROMPT,
+            vocab_list,
+            context_block
+        )
+    };
+
+    let user_payload = format!(
+        "SELECTED_TEXT:\n\"\"\"\n{}\n\"\"\"\n\nINSTRUCTION:\n{}",
+        selected_text.trim(),
+        instruction.trim()
+    );
+
+    call_llm_with_fallback(&system_instruction, &user_payload, api_key).await
+}
 
 pub async fn refine_text_with_llm(
     raw_text: &str,
@@ -106,7 +229,6 @@ pub async fn refine_text_with_llm(
     system_prompt: &str,
     app_context: Option<&crate::context::AppContextInfo>,
 ) -> Result<String> {
-    let client = Client::new();
     let trimmed_prompt = system_prompt.trim();
     if trimmed_prompt.is_empty() || raw_text.trim().is_empty() {
         let normalized = normalize_app_spelling(raw_text.trim());
@@ -157,56 +279,13 @@ pub async fn refine_text_with_llm(
         raw_text.trim()
     );
 
-    let mut refined_text: Option<String> = None;
-
-    for model_name in FALLBACK_MODELS {
-        let chat_req = ChatCompletionRequest {
-            model: model_name,
-            messages: vec![
-                ChatMessage { role: "system", content: &meta_system_instruction },
-                ChatMessage { role: "user", content: &user_content },
-            ],
-            temperature: 0.1,
-        };
-
-        let chat_resp = client
-            .post("https://api.groq.com/openai/v1/chat/completions")
-            .bearer_auth(api_key)
-            .json(&chat_req)
-            .send()
-            .await;
-
-        match chat_resp {
-            Ok(res) => {
-                if res.status().is_success() {
-                    if let Ok(chat_result) = res.json::<ChatCompletionResponse>().await {
-                        if let Some(first_choice) = chat_result.choices.into_iter().next() {
-                            let candidate = sanitize_refined_text(&first_choice.message.content);
-                            if !candidate.is_empty() {
-                                refined_text = Some(candidate);
-                                break;
-                            }
-                        }
-                    }
-                } else {
-                    let status = res.status();
-                    let err_body = res.text().await.unwrap_or_default();
-                    eprintln!("Groq LLM model '{}' error {}: {}", model_name, status, err_body);
-                }
-            }
-            Err(err) => {
-                eprintln!("Groq LLM request error for model '{}': {:?}", model_name, err);
-            }
+    match call_llm_with_fallback(&meta_system_instruction, &user_content, api_key).await {
+        Ok(res) => Ok(res),
+        Err(_) => {
+            let normalized = normalize_app_spelling(raw_text.trim());
+            Ok(crate::vocabulary::apply_vocabulary_replacements(&normalized))
         }
     }
-
-    let final_res = if let Some(final_text) = refined_text {
-        final_text
-    } else {
-        normalize_app_spelling(raw_text.trim())
-    };
-
-    Ok(crate::vocabulary::apply_vocabulary_replacements(&final_res))
 }
 
 pub async fn transcribe_audio(
@@ -295,5 +374,24 @@ mod tests {
             normalize_app_spelling("I like raspberry and jasper stone"),
             "I like raspberry and jasper stone"
         );
+    }
+
+    #[test]
+    fn test_sanitize_refined_text() {
+        let text_with_think = "<think>Let me shorten this text</think>Here is the clean output";
+        assert_eq!(sanitize_refined_text(text_with_think), "Here is the clean output");
+
+        let quoted_text = "\"Cleaned phrase without quotes\"";
+        assert_eq!(sanitize_refined_text(quoted_text), "Cleaned phrase without quotes");
+
+        let backtick_text = "`Cleaned phrase without backticks`";
+        assert_eq!(sanitize_refined_text(backtick_text), "Cleaned phrase without backticks");
+    }
+
+    #[test]
+    fn test_smart_edit_prompt_contents() {
+        assert!(SMART_EDIT_SYSTEM_PROMPT.contains("SELECTED_TEXT"));
+        assert!(SMART_EDIT_SYSTEM_PROMPT.contains("INSTRUCTION"));
+        assert!(SMART_EDIT_SYSTEM_PROMPT.contains("Rusper"));
     }
 }

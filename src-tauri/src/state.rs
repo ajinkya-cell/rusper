@@ -12,6 +12,10 @@ pub struct AppState {
     pub selected_audio_device: Arc<Mutex<Option<String>>>,
     pub active_app_context: Arc<Mutex<Option<AppContextInfo>>>,
     pub context_aware_enabled: Arc<AtomicBool>,
+    pub active_selected_text: Arc<Mutex<Option<String>>>,
+    pub smart_edit_clipboard_snapshot: Arc<Mutex<Option<String>>>,
+    pub last_base_text: Arc<Mutex<Option<String>>>,
+    pub is_smart_edit: Arc<AtomicBool>,
 }
 
 impl Default for AppState {
@@ -26,6 +30,10 @@ impl Default for AppState {
             selected_audio_device: Arc::new(Mutex::new(None)),
             active_app_context: Arc::new(Mutex::new(None)),
             context_aware_enabled: Arc::new(AtomicBool::new(true)),
+            active_selected_text: Arc::new(Mutex::new(None)),
+            smart_edit_clipboard_snapshot: Arc::new(Mutex::new(None)),
+            last_base_text: Arc::new(Mutex::new(None)),
+            is_smart_edit: Arc::new(AtomicBool::new(false)),
         }
     }
 }

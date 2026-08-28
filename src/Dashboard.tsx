@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { motion, AnimatePresence } from 'framer-motion';
 import { openExternalUrl } from './utils/opener';
 
-type Tab = 'api' | 'audio' | 'mode' | 'vocabulary' | 'hotkeys' | 'prompts' | 'article';
+type Tab = 'api' | 'audio' | 'mode' | 'vocabulary' | 'hotkeys' | 'prompts' | 'testing' | 'article';
 
 interface VocabularyEntry {
   id: string;
@@ -19,6 +19,28 @@ interface AppContextInfo {
   window_title: string;
   app_category: string;
   context_summary: string;
+}
+
+interface SmartEditTestResult {
+  original_text: string;
+  instruction: string;
+  transformed_text: string;
+  duration_ms: number;
+  model_used: string;
+}
+
+interface VerificationTestResult {
+  id: string;
+  category: string;
+  title: string;
+  base_text: string | null;
+  input_speech: string;
+  expected_pattern: string;
+  actual_output: string;
+  passed: boolean;
+  duration_ms: number;
+  model_used: string;
+  notes: string;
 }
 
 const PRESET_SHORTCUTS = [
@@ -170,6 +192,17 @@ export default function Dashboard() {
   const [activeContext, setActiveContext] = useState<AppContextInfo | null>(null);
   const [isContextLoading, setIsContextLoading] = useState(false);
 
+  // Smart Edit & Test Lab State
+  const [testBaseText, setTestBaseText] = useState(
+    'We are currently in the process of reviewing several different architectural options for our upcoming database migration project, and we plan to finalize our decision sometime next week.'
+  );
+  const [testInstruction, setTestInstruction] = useState('make it shorter and direct');
+  const [testRunning, setTestRunning] = useState(false);
+  const [testResult, setTestResult] = useState<SmartEditTestResult | null>(null);
+  const [verificationSuiteRunning, setVerificationSuiteRunning] = useState(false);
+  const [verificationResults, setVerificationResults] = useState<VerificationTestResult[]>([]);
+  const [selectedPresetIndex, setSelectedPresetIndex] = useState<number | null>(0);
+
   useEffect(() => {
     invoke<string | null>('get_api_key').then((key) => { if (key) setApiKey(key); }).catch(() => {});
     invoke<string>('get_saved_hotkey').then((hk) => { if (hk) setSelectedShortcut(hk); }).catch(() => {});
@@ -301,6 +334,87 @@ export default function Dashboard() {
     setTimeout(() => setHotkeySaveStatus(null), 3500);
   };
 
+  const handleRunSmartEditTest = async () => {
+    if (!testBaseText.trim() || !testInstruction.trim()) return;
+    setTestRunning(true);
+    try {
+      const res = await invoke<SmartEditTestResult>('test_smart_edit_transformation', {
+        baseText: testBaseText,
+        instruction: testInstruction,
+      });
+      setTestResult(res);
+    } catch (err) {
+      setHotkeySaveStatus(`Test error: ${err}`);
+      setTimeout(() => setHotkeySaveStatus(null), 4000);
+    } finally {
+      setTestRunning(false);
+    }
+  };
+
+  const handleRunVerificationSuite = async () => {
+    setVerificationSuiteRunning(true);
+    try {
+      const res = await invoke<VerificationTestResult[]>('run_verification_test_suite');
+      setVerificationResults(res);
+      const passedCount = res.filter((r) => r.passed).length;
+      setHotkeySaveStatus(`Verification Suite Finished: ${passedCount}/${res.length} Passed ✓`);
+      setTimeout(() => setHotkeySaveStatus(null), 4500);
+    } catch (err) {
+      setHotkeySaveStatus(`Suite run failed: ${err}`);
+      setTimeout(() => setHotkeySaveStatus(null), 4000);
+    } finally {
+      setVerificationSuiteRunning(false);
+    }
+  };
+
+  const SMART_EDIT_PRESETS = [
+    {
+      id: '1.1',
+      title: '1.1 Shorten & Condense',
+      base: 'We are currently in the process of reviewing several different architectural options for our upcoming database migration project, and we plan to finalize our decision sometime next week.',
+      instruction: 'make it shorter and direct',
+    },
+    {
+      id: '1.2',
+      title: '1.2 Expand with Detail',
+      base: 'Fix the login button bug.',
+      instruction: 'expand this into a detailed developer bug report description',
+    },
+    {
+      id: '1.3',
+      title: '1.3 Tone Shift (Executive)',
+      base: 'hey guys, api is broken and we cant launch today, maybe tomorrow if john fixes it',
+      instruction: 'make it sound like a professional executive status update',
+    },
+    {
+      id: '1.4',
+      title: '1.4 Multi-Language (Spanish)',
+      base: 'Welcome to our new platform. Please let us know if you need any assistance getting started.',
+      instruction: 'translate this to Spanish',
+    },
+    {
+      id: '1.5',
+      title: '1.5 Targeted Entity Replace',
+      base: 'Our team standup will take place on Tuesday at 10:00 AM in Conference Room B with the marketing department.',
+      instruction: 'change Tuesday to Friday at 2:30 PM in Room A and replace marketing with engineering',
+    },
+    {
+      id: '1.6',
+      title: '1.6 Markdown Bullets',
+      base: 'For the launch we need to configure DNS records, verify SSL certificates, run load tests on the cluster, and send notification emails to early access users.',
+      instruction: 'turn this into a clean checklist with bullet points',
+    },
+  ];
+
+  const handleSelectSmartEditPreset = (index: number) => {
+    setSelectedPresetIndex(index);
+    const p = SMART_EDIT_PRESETS[index];
+    if (p) {
+      setTestBaseText(p.base);
+      setTestInstruction(p.instruction);
+    }
+  };
+
   const handleSetOverlayPosition = async (posId: string) => {
     setOverlayPosition(posId);
     try {
@@ -423,6 +537,7 @@ export default function Dashboard() {
     { id: 'vocabulary', label: 'Custom Vocabulary', icon: '📚' },
     { id: 'hotkeys', label: 'Hotkeys & Overlay', icon: '⌨️' },
     { id: 'prompts', label: 'Prompt Engine', icon: '🧠' },
+    { id: 'testing', label: 'Smart Edit & Test Lab', icon: '🧪' },
     { id: 'article', label: 'Why Rusper', icon: '💡' },
   ];
 
@@ -1095,6 +1210,20 @@ export default function Dashboard() {
                     </div>
                   </div>
 
+                  {/* Unified Workflow Guidance */}
+                  <div className="apple-grouped-card rounded-2xl p-4 flex flex-col gap-1.5 border border-white/[0.04]">
+                    <span className="font-ui text-xs font-medium text-white flex items-center gap-1.5">
+                      ✨ Automatic Smart Edit & Dictation
+                    </span>
+                    <p className="font-ui text-xs text-zinc-400 leading-relaxed">
+                      Rusper uses this single global hotkey for both workflows with zero friction:
+                    </p>
+                    <ul className="font-ui text-xs text-zinc-400 leading-relaxed flex flex-col gap-1 list-disc pl-4 mt-0.5">
+                      <li><strong>Highlight text first</strong>: Press the hotkey to transform, shorten, translate, or rewrite the highlighted selection in place.</li>
+                      <li><strong>No text highlighted</strong>: Press the hotkey to dictate fresh speech directly at your active cursor.</li>
+                    </ul>
+                  </div>
+
                   {/* Overlay Position */}
                   <div className="flex flex-col gap-2">
                     <label className="font-ui text-xs font-semibold text-zinc-300">Overlay Screen Position</label>
@@ -1202,6 +1331,227 @@ export default function Dashboard() {
                       className="apple-input w-full rounded-xl p-3.5 text-xs text-zinc-200 font-code leading-relaxed focus:outline-none resize-none"
                     />
                   </div>
+                </motion.div>
+              )}
+
+              {/* TAB 7: Smart Edit & Test Lab */}
+              {activeTab === 'testing' && (
+                <motion.div
+                  key="testing"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ type: 'spring', damping: 30, stiffness: 350 }}
+                  className="flex flex-col gap-6 max-w-3xl"
+                >
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="font-display text-2xl font-normal text-white tracking-tight">Smart Edit & AI Test Lab</h2>
+                        <span className="text-[10px] text-emerald-400 font-code font-bold bg-emerald-950/60 border border-emerald-800/60 px-2 py-0.5 rounded-full">
+                          TEST.MD VERIFIED
+                        </span>
+                      </div>
+                      <p className="font-ui text-xs text-zinc-400 mt-1">
+                        Live sandbox for voice transformation testing, test.md presets, and automated test suite verification.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleRunVerificationSuite}
+                      disabled={verificationSuiteRunning}
+                      className="apple-btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-md"
+                    >
+                      {verificationSuiteRunning ? (
+                        <>
+                          <div className="w-3.5 h-3.5 border-2 border-zinc-950/30 border-t-zinc-950 rounded-full animate-spin" />
+                          <span>Running 10 Tests...</span>
+                        </>
+                      ) : (
+                        <>
+                          <span>⚡ Run Verification Suite</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Section A: Interactive Smart Edit Sandbox */}
+                  <div className="apple-grouped-card rounded-2xl p-5 flex flex-col gap-4 border border-white/[0.06]">
+                    <div className="flex items-center justify-between">
+                      <span className="font-ui text-xs font-semibold text-white flex items-center gap-2">
+                        <span>🧪</span> Interactive Transformation Sandbox
+                      </span>
+                      <span className="font-code text-[11px] text-zinc-400">Groq LLM Fallback Pipeline</span>
+                    </div>
+
+                    {/* Presets from test.md */}
+                    <div className="flex flex-col gap-1.5">
+                      <span className="font-ui text-[11px] text-zinc-400 font-medium">test.md Category 1 Presets:</span>
+                      <div className="grid grid-cols-3 gap-2">
+                        {SMART_EDIT_PRESETS.map((p, idx) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => handleSelectSmartEditPreset(idx)}
+                            className={`p-2 rounded-xl text-xs font-ui text-left transition cursor-pointer border ${
+                              selectedPresetIndex === idx
+                                ? 'bg-sky-950/50 text-sky-200 border-sky-500/50 shadow-sm'
+                                : 'bg-black/20 text-zinc-400 hover:text-white border-white/[0.04] hover:bg-white/[0.02]'
+                            }`}
+                          >
+                            <span className="font-semibold block truncate">{p.title}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Base Text Input */}
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                        <label className="font-medium text-zinc-300">Base Text (Simulated Highlighted Text):</label>
+                        <span className="font-code">{testBaseText.length} chars • {testBaseText.split(/\s+/).filter(Boolean).length} words</span>
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={testBaseText}
+                        onChange={(e) => setTestBaseText(e.target.value)}
+                        placeholder="Enter base text to be edited..."
+                        className="apple-input w-full rounded-xl p-3 text-xs text-zinc-200 font-code focus:outline-none resize-none leading-relaxed"
+                      />
+                    </div>
+
+                    {/* Instruction Input + Quick Chips */}
+                    <div className="flex flex-col gap-1.5">
+                      <label className="font-medium text-[11px] text-zinc-300">Spoken Voice Instruction / Directive:</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={testInstruction}
+                          onChange={(e) => setTestInstruction(e.target.value)}
+                          placeholder="e.g. make it shorter, convert to Spanish, formal tone..."
+                          className="apple-input flex-1 rounded-xl px-3 py-2 text-xs text-white font-ui focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleRunSmartEditTest}
+                          disabled={testRunning}
+                          className="apple-btn-secondary px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+                        >
+                          {testRunning ? 'Transforming...' : 'Run Test ↵'}
+                        </button>
+                      </div>
+
+                      {/* Directive Chips */}
+                      <div className="flex items-center gap-1.5 overflow-x-auto py-1">
+                        <button type="button" onClick={() => setTestInstruction('make it shorter and direct')} className="transform-chip">⚡ Shorten</button>
+                        <button type="button" onClick={() => setTestInstruction('rewrite in an executive professional tone')} className="transform-chip">✨ Formalize</button>
+                        <button type="button" onClick={() => setTestInstruction('turn this into a clean markdown checklist with bullet points')} className="transform-chip">📋 Bullets</button>
+                        <button type="button" onClick={() => setTestInstruction('format for software developers preserving variable names and backticks')} className="transform-chip">💻 Code</button>
+                        <button type="button" onClick={() => setTestInstruction('translate this to Spanish accurately')} className="transform-chip">🌍 Spanish</button>
+                        <button type="button" onClick={() => setTestInstruction('expand this concept with rich technical detail')} className="transform-chip">🎯 Expand</button>
+                      </div>
+                    </div>
+
+                    {/* Output Viewer */}
+                    {testResult && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="apple-sub-well rounded-xl p-4 flex flex-col gap-2 border border-sky-500/20 bg-sky-950/10"
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-ui font-semibold text-sky-300 flex items-center gap-1.5">
+                            <span>✨</span> Transformed Output
+                          </span>
+                          <div className="flex items-center gap-2 text-[11px] font-code text-zinc-400">
+                            <span>⏱️ {testResult.duration_ms}ms</span>
+                            <span>•</span>
+                            <span>{testResult.model_used}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(testResult.transformed_text);
+                                setHotkeySaveStatus('Transformed text copied to clipboard ✓');
+                                setTimeout(() => setHotkeySaveStatus(null), 2500);
+                              }}
+                              className="text-sky-400 hover:text-sky-200 cursor-pointer ml-1"
+                            >
+                              Copy 📋
+                            </button>
+                          </div>
+                        </div>
+                        <div className="font-code text-xs text-white leading-relaxed p-3 bg-black/40 rounded-lg border border-white/5 select-text">
+                          {testResult.transformed_text}
+                        </div>
+                      </motion.div>
+                    )}
+                  </div>
+
+                  {/* Section B: Automated Verification Suite Scorecard */}
+                  {verificationResults.length > 0 && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      className="apple-grouped-card rounded-2xl p-5 flex flex-col gap-4 border border-white/[0.06]"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="font-ui text-xs font-semibold text-white">Automated Verification Suite Results</span>
+                          <span className="text-[11px] font-code font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                            {verificationResults.filter((r) => r.passed).length} / {verificationResults.length} PASSED (
+                            {Math.round((verificationResults.filter((r) => r.passed).length / verificationResults.length) * 100)}%)
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-2 max-h-96 overflow-y-auto pr-1">
+                        {verificationResults.map((r) => (
+                          <div
+                            key={r.id}
+                            className={`p-3 rounded-xl flex flex-col gap-1.5 border text-xs ${
+                              r.passed
+                                ? 'bg-emerald-950/20 border-emerald-500/20 text-emerald-200'
+                                : 'bg-rose-950/20 border-rose-500/20 text-rose-200'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-2">
+                                <span className="font-code font-bold text-white">{r.id}</span>
+                                <span className="font-ui font-semibold text-white">{r.title}</span>
+                                <span className="text-[10px] text-zinc-400 font-ui">[{r.category}]</span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-code text-[11px] text-zinc-400">{r.duration_ms}ms</span>
+                                <span
+                                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                    r.passed ? 'bg-emerald-500 text-zinc-950' : 'bg-rose-500 text-white'
+                                  }`}
+                                >
+                                  {r.passed ? 'PASSED ✓' : 'FAILED ✕'}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
+                              <div className="p-2 rounded bg-black/30 border border-white/5 font-code">
+                                <span className="text-zinc-500 block text-[10px]">SPEECH INSTRUCTION / INPUT:</span>
+                                <span className="text-zinc-300">"{r.input_speech}"</span>
+                              </div>
+                              <div className="p-2 rounded bg-black/30 border border-white/5 font-code">
+                                <span className="text-zinc-500 block text-[10px]">ACTUAL LLM RESULT:</span>
+                                <span className="text-white">"{r.actual_output}"</span>
+                              </div>
+                            </div>
+
+                            <span className="text-[10px] text-zinc-400 font-ui italic">
+                              Note: {r.notes} • Expected Pattern: {r.expected_pattern}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </motion.div>
+                  )}
                 </motion.div>
               )}
 

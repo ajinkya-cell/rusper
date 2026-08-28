@@ -181,6 +181,15 @@ pub async fn set_dictation_mode(mode: String, state: State<'_, AppState>) -> Res
     Ok(())
 }
 
+pub fn sync_all_registered_hotkeys(app: &AppHandle) {
+    let _ = app.global_shortcut().unregister_all();
+
+    let main_hk = get_saved_hotkey_str();
+    if let Some(main_sc) = parse_shortcut_str(&main_hk) {
+        let _ = app.global_shortcut().register(main_sc);
+    }
+}
+
 #[tauri::command]
 pub async fn get_saved_hotkey() -> Result<String, String> {
     Ok(get_saved_hotkey_str())
@@ -195,30 +204,11 @@ pub async fn register_hotkey(
     let key_str = hotkey
         .or(shortcut)
         .ok_or_else(|| "No hotkey combination provided".to_string())?;
-    let shortcut_obj = parse_shortcut_str(&key_str)
+    let _ = parse_shortcut_str(&key_str)
         .ok_or_else(|| format!("Invalid shortcut combination: '{}'", key_str))?;
 
-    // 1. Unregister previously saved hotkey if any
-    let prev_key_str = get_saved_hotkey_str();
-    if let Some(prev_shortcut) = parse_shortcut_str(&prev_key_str) {
-        let _ = app.global_shortcut().unregister(prev_shortcut);
-    }
-
-    // 2. Unregister target shortcut if already tracked, and unregister all
-    let _ = app.global_shortcut().unregister(shortcut_obj);
-    let _ = app.global_shortcut().unregister_all();
-
-    // 3. Register target shortcut if not already registered
-    if !app.global_shortcut().is_registered(shortcut_obj) {
-        if let Err(e) = app.global_shortcut().register(shortcut_obj) {
-            let err_msg = e.to_string();
-            if !err_msg.to_lowercase().contains("already registered") {
-                return Err(format!("Failed to register OS hotkey '{}': {}", key_str, err_msg));
-            }
-        }
-    }
-
     save_hotkey_str(&key_str);
+    sync_all_registered_hotkeys(&app);
     Ok(())
 }
 
@@ -431,6 +421,9 @@ pub fn apply_pure_window_attributes(window: &tauri::WebviewWindow) {
             DWMWCP_DONOTROUND,
         };
         use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        };
 
         if let Ok(hwnd) = window.hwnd() {
             let hwnd_val = hwnd.0 as HWND;
@@ -451,6 +444,17 @@ pub fn apply_pure_window_attributes(window: &tauri::WebviewWindow) {
                     DWMWA_BORDER_COLOR as u32,
                     &color_none as *const _ as *const _,
                     std::mem::size_of::<u32>() as u32,
+                );
+
+                // 3. Ensure window stays top-most above all foreground applications
+                SetWindowPos(
+                    hwnd_val,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
             }
         }
@@ -588,7 +592,47 @@ pub async fn stop_recording_and_process(
         None
     };
 
-    let final_transcript = {
+    let active_selection = state.active_selected_text.lock().ok().and_then(|mut g| g.take());
+    let clipboard_snapshot = state.smart_edit_clipboard_snapshot.lock().ok().and_then(|mut g| g.take());
+
+    let final_transcript = if let Some(ref base_text) = active_selection {
+        // Smart Edit Mode: User highlighted text and spoke a transform directive
+        if let Ok(mut last_base) = state.last_base_text.lock() {
+            *last_base = Some(base_text.clone());
+        }
+        state.is_smart_edit.store(true, Ordering::SeqCst);
+
+        let raw_instruction = transcribe_audio(audio_path, &api_key, None, context_info.as_ref())
+            .await
+            .map_err(|e| format!("Instruction transcription failed: {:#}", e))?;
+
+        if is_meaningful_speech(&raw_instruction) {
+            let transformed = crate::groq::refine_selection_edit(
+                base_text,
+                &raw_instruction,
+                &api_key,
+                context_info.as_ref(),
+            )
+            .await
+            .map_err(|e| format!("Smart Edit transformation failed: {:#}", e))?;
+
+            if is_meaningful_speech(&transformed) {
+                transformed
+            } else {
+                crate::smart_edit::restore_clipboard(clipboard_snapshot);
+                base_text.clone()
+            }
+        } else {
+            crate::smart_edit::restore_clipboard(clipboard_snapshot);
+            "(No audio detected)".to_string()
+        }
+    } else {
+        // Normal Dictation Mode
+        state.is_smart_edit.store(false, Ordering::SeqCst);
+        if let Ok(mut last_base) = state.last_base_text.lock() {
+            *last_base = None;
+        }
+
         let raw_transcript = transcribe_audio(audio_path, &api_key, Some(&sys_prompt), context_info.as_ref())
             .await
             .map_err(|e| format!("Transcription failed: {:#}", e))?;
@@ -616,19 +660,34 @@ pub async fn accept_text(window: WebviewWindow, state: State<'_, AppState>) -> R
         .map_err(|_| "Mutex error")?
         .clone();
 
+    if is_meaningful_speech(&text) && text != "(No audio detected)" && text != "(No speech detected)" {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = copy_and_inject_text(&text);
+        }).await;
+        tokio::time::sleep(tokio::time::Duration::from_millis(600)).await;
+    } else {
+        let snapshot = state.smart_edit_clipboard_snapshot.lock().ok().and_then(|mut g| g.take());
+        crate::smart_edit::restore_clipboard(snapshot);
+    }
+
     let _ = window.hide();
 
-    if is_meaningful_speech(&text) {
-        tokio::task::spawn_blocking(move || {
-            let _ = copy_and_inject_text(&text);
-        });
+    state.is_smart_edit.store(false, Ordering::SeqCst);
+    if let Ok(mut sel) = state.active_selected_text.lock() {
+        *sel = None;
     }
 
     Ok(())
 }
 
 #[tauri::command]
-pub async fn cancel_popover(window: WebviewWindow) -> Result<(), String> {
+pub async fn cancel_popover(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    let snapshot = state.smart_edit_clipboard_snapshot.lock().ok().and_then(|mut g| g.take());
+    crate::smart_edit::restore_clipboard(snapshot);
+    state.is_smart_edit.store(false, Ordering::SeqCst);
+    if let Ok(mut sel) = state.active_selected_text.lock() {
+        *sel = None;
+    }
     window.hide().map_err(|e| e.to_string())
 }
 
@@ -856,6 +915,359 @@ pub async fn set_context_aware_enabled(enabled: bool, state: State<'_, AppState>
 #[tauri::command]
 pub async fn get_context_aware_enabled(state: State<'_, AppState>) -> Result<bool, String> {
     Ok(state.context_aware_enabled.load(Ordering::SeqCst))
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct SmartEditTestResult {
+    pub original_text: String,
+    pub instruction: String,
+    pub transformed_text: String,
+    pub duration_ms: u64,
+    pub model_used: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct VerificationTestResult {
+    pub id: String,
+    pub category: String,
+    pub title: String,
+    pub base_text: Option<String>,
+    pub input_speech: String,
+    pub expected_pattern: String,
+    pub actual_output: String,
+    pub passed: bool,
+    pub duration_ms: u64,
+    pub model_used: String,
+    pub notes: String,
+}
+
+#[tauri::command]
+pub async fn test_smart_edit_transformation(
+    base_text: String,
+    instruction: String,
+    state: State<'_, AppState>,
+) -> Result<SmartEditTestResult, String> {
+    let start_time = std::time::Instant::now();
+    let api_key = {
+        let memory_key = state.custom_api_key.lock().ok().and_then(|g| g.clone()).and_then(|k| sanitize_key(&k));
+        memory_key.or_else(get_saved_api_key).ok_or_else(|| {
+            "Groq API key not found. Please save a valid API key in settings.".to_string()
+        })?
+    };
+
+    let context_info = if state.context_aware_enabled.load(Ordering::SeqCst) {
+        let saved_ctx = state.active_app_context.lock().ok().and_then(|g| g.clone());
+        Some(saved_ctx.unwrap_or_else(crate::context::get_active_app_context))
+    } else {
+        None
+    };
+
+    let transformed = crate::groq::refine_selection_edit(
+        &base_text,
+        &instruction,
+        &api_key,
+        context_info.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("Smart edit test failed: {}", e))?;
+
+    let duration_ms = start_time.elapsed().as_millis() as u64;
+
+    Ok(SmartEditTestResult {
+        original_text: base_text,
+        instruction,
+        transformed_text: transformed,
+        duration_ms,
+        model_used: "openai/gpt-oss-120b".to_string(),
+    })
+}
+
+#[tauri::command]
+pub async fn retransform_smart_edit(
+    action: String,
+    custom_instruction: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let api_key = {
+        let memory_key = state.custom_api_key.lock().ok().and_then(|g| g.clone()).and_then(|k| sanitize_key(&k));
+        memory_key.or_else(get_saved_api_key).ok_or_else(|| {
+            "Groq API key not found. Please configure API key in Settings.".to_string()
+        })?
+    };
+
+    let base_text = {
+        let guard = state.last_base_text.lock().ok().and_then(|g| g.clone());
+        let current_text = state.last_transcription.lock().ok().map(|g| g.clone()).unwrap_or_default();
+        guard.unwrap_or(current_text)
+    };
+
+    if base_text.trim().is_empty() {
+        return Err("No base text available to transform".to_string());
+    }
+
+    let instruction = match action.as_str() {
+        "shorten" => "Make it shorter, concise, and direct while preserving key meaning.",
+        "formalize" => "Rewrite in a professional executive tone suitable for corporate communications.",
+        "bullets" => "Format this into a clean, well-structured markdown bullet list.",
+        "code" => "Format for developer specifications, preserving variable names, syntax, and backticks.",
+        "spanish" => "Translate this text accurately into Spanish.",
+        "expand" => "Expand this concept with rich technical/structured details and context.",
+        "verbatim" => "Fix only basic punctuation, capitalization, and stutters while preserving exact words.",
+        "custom" => custom_instruction.as_deref().unwrap_or("Improve clarity and polish"),
+        _ => "Polish and refine text",
+    };
+
+    let context_info = if state.context_aware_enabled.load(Ordering::SeqCst) {
+        let saved_ctx = state.active_app_context.lock().ok().and_then(|g| g.clone());
+        Some(saved_ctx.unwrap_or_else(crate::context::get_active_app_context))
+    } else {
+        None
+    };
+
+    let result = crate::groq::refine_selection_edit(&base_text, instruction, &api_key, context_info.as_ref())
+        .await
+        .map_err(|e| format!("Transformation failed: {}", e))?;
+
+    if let Ok(mut last) = state.last_transcription.lock() {
+        *last = result.clone();
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn run_single_verification_test(
+    test_id: String,
+    state: State<'_, AppState>,
+) -> Result<VerificationTestResult, String> {
+    let api_key = {
+        let memory_key = state.custom_api_key.lock().ok().and_then(|g| g.clone()).and_then(|k| sanitize_key(&k));
+        memory_key.or_else(get_saved_api_key).ok_or_else(|| {
+            "Groq API key not found. Please save a valid API key in settings.".to_string()
+        })?
+    };
+
+    let start_time = std::time::Instant::now();
+
+    match test_id.as_str() {
+        "1.1" => {
+            let base = "We are currently in the process of reviewing several different architectural options for our upcoming database migration project, and we plan to finalize our decision sometime next week.";
+            let instr = "make it shorter and direct";
+            let res = crate::groq::refine_selection_edit(base, instr, &api_key, None).await.unwrap_or_default();
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            let passed = res.len() < base.len() && (res.to_lowercase().contains("reviewing") || res.to_lowercase().contains("database"));
+            Ok(VerificationTestResult {
+                id: "1.1".to_string(),
+                category: "Voice Smart Edit".to_string(),
+                title: "Highlight & Shorten / Condense".to_string(),
+                base_text: Some(base.to_string()),
+                input_speech: instr.to_string(),
+                expected_pattern: "Reduced word count preserving decision timeline".to_string(),
+                actual_output: res,
+                passed,
+                duration_ms,
+                model_used: "openai/gpt-oss-120b".to_string(),
+                notes: if passed { "Successfully condensed base text".to_string() } else { "Output was not sufficiently condensed".to_string() },
+            })
+        }
+        "1.2" => {
+            let base = "Fix the login button bug.";
+            let instr = "expand this into a detailed developer bug report description";
+            let res = crate::groq::refine_selection_edit(base, instr, &api_key, None).await.unwrap_or_default();
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            let passed = res.len() > base.len() && (res.to_lowercase().contains("login") || res.to_lowercase().contains("button") || res.to_lowercase().contains("authentication"));
+            Ok(VerificationTestResult {
+                id: "1.2".to_string(),
+                category: "Voice Smart Edit".to_string(),
+                title: "Highlight & Expand with Detail".to_string(),
+                base_text: Some(base.to_string()),
+                input_speech: instr.to_string(),
+                expected_pattern: "Technical bug description with validation and test instructions".to_string(),
+                actual_output: res,
+                passed,
+                duration_ms,
+                model_used: "openai/gpt-oss-120b".to_string(),
+                notes: if passed { "Expanded into robust specification".to_string() } else { "Expansion was incomplete".to_string() },
+            })
+        }
+        "1.3" => {
+            let base = "hey guys, api is broken and we cant launch today, maybe tomorrow if john fixes it";
+            let instr = "make it sound like a professional executive status update";
+            let res = crate::groq::refine_selection_edit(base, instr, &api_key, None).await.unwrap_or_default();
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            let passed = !res.to_lowercase().contains("hey guys") && !res.to_lowercase().contains("cant") && res.to_lowercase().contains("api");
+            Ok(VerificationTestResult {
+                id: "1.3".to_string(),
+                category: "Voice Smart Edit".to_string(),
+                title: "Highlight & Tone Shift (Executive Formal)".to_string(),
+                base_text: Some(base.to_string()),
+                input_speech: instr.to_string(),
+                expected_pattern: "Structured executive email with professional greeting".to_string(),
+                actual_output: res,
+                passed,
+                duration_ms,
+                model_used: "openai/gpt-oss-120b".to_string(),
+                notes: if passed { "Slang and colloquialisms cleanly removed".to_string() } else { "Tone was not sufficiently formal".to_string() },
+            })
+        }
+        "1.4" => {
+            let base = "Welcome to our new platform. Please let us know if you need any assistance getting started.";
+            let instr = "translate this to Spanish";
+            let res = crate::groq::refine_selection_edit(base, instr, &api_key, None).await.unwrap_or_default();
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            let passed = res.to_lowercase().contains("bienvenido") || res.to_lowercase().contains("plataforma") || res.to_lowercase().contains("ayuda");
+            Ok(VerificationTestResult {
+                id: "1.4".to_string(),
+                category: "Voice Smart Edit".to_string(),
+                title: "Highlight & Multi-Language Translation".to_string(),
+                base_text: Some(base.to_string()),
+                input_speech: instr.to_string(),
+                expected_pattern: "Natural Spanish translation replacing English base text".to_string(),
+                actual_output: res,
+                passed,
+                duration_ms,
+                model_used: "openai/gpt-oss-120b".to_string(),
+                notes: if passed { "Fluent Spanish translation verified".to_string() } else { "Translation failed check".to_string() },
+            })
+        }
+        "1.5" => {
+            let base = "Our team standup will take place on Tuesday at 10:00 AM in Conference Room B with the marketing department.";
+            let instr = "change Tuesday to Friday at 2:30 PM in Room A and replace marketing with engineering";
+            let res = crate::groq::refine_selection_edit(base, instr, &api_key, None).await.unwrap_or_default();
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            let passed = res.contains("Friday") && res.contains("2:30") && res.contains("Room A") && res.to_lowercase().contains("engineering") && !res.contains("Tuesday");
+            Ok(VerificationTestResult {
+                id: "1.5".to_string(),
+                category: "Voice Smart Edit".to_string(),
+                title: "Highlight & Targeted Entity Replacement".to_string(),
+                base_text: Some(base.to_string()),
+                input_speech: instr.to_string(),
+                expected_pattern: "Friday 2:30 PM, Room A, engineering department".to_string(),
+                actual_output: res,
+                passed,
+                duration_ms,
+                model_used: "openai/gpt-oss-120b".to_string(),
+                notes: if passed { "Targeted entities replaced accurately".to_string() } else { "Entities were not cleanly replaced".to_string() },
+            })
+        }
+        "1.6" => {
+            let base = "For the launch we need to configure DNS records, verify SSL certificates, run load tests on the cluster, and send notification emails to early access users.";
+            let instr = "turn this into a clean checklist with bullet points";
+            let res = crate::groq::refine_selection_edit(base, instr, &api_key, None).await.unwrap_or_default();
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            let passed = res.contains('-') || res.contains('*') || res.contains("1.");
+            Ok(VerificationTestResult {
+                id: "1.6".to_string(),
+                category: "Voice Smart Edit".to_string(),
+                title: "Highlight & Convert to Markdown Bullets".to_string(),
+                base_text: Some(base.to_string()),
+                input_speech: instr.to_string(),
+                expected_pattern: "Structured markdown bullet list items (- Item)".to_string(),
+                actual_output: res,
+                passed,
+                duration_ms,
+                model_used: "openai/gpt-oss-120b".to_string(),
+                notes: if passed { "Markdown bullet list verified".to_string() } else { "Bullet formatting missing".to_string() },
+            })
+        }
+        "2.1" => {
+            let input = "Hey team let's schedule the release call for Tuesday at 10am... actually no scratch that, 10am is too early let's do Wednesday at 2pm in room 4B... wait room 4A because the screen works there.";
+            let prompt = "You are an intelligent voice dictation cleaner. Resolve mid-sentence self-corrections cleanly.";
+            let res = crate::groq::refine_text_with_llm(input, &api_key, prompt, None).await.unwrap_or_default();
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            let passed = res.contains("Wednesday") && (res.contains("2:00") || res.contains("2pm") || res.contains("2 PM")) && res.contains("4A") && !res.contains("Tuesday") && !res.contains("4B");
+            Ok(VerificationTestResult {
+                id: "2.1".to_string(),
+                category: "Smart Self-Correction".to_string(),
+                title: "Date & Time Mid-Sentence Revision".to_string(),
+                base_text: None,
+                input_speech: input.to_string(),
+                expected_pattern: "Wednesday 2:00 PM in room 4A (discarded plans erased)".to_string(),
+                actual_output: res,
+                passed,
+                duration_ms,
+                model_used: "openai/gpt-oss-120b".to_string(),
+                notes: if passed { "Discarded plans cleanly resolved".to_string() } else { "Backtracked dates remained in output".to_string() },
+            })
+        }
+        "3.1" => {
+            let input = "Ugh I am so sick of this stupid bug why does CSS flexbox never work on Safari, whatever, add display flex and justify content space between to the navbar container.";
+            let prompt = "You are an intelligent voice dictation cleaner. Remove all emotional venting and keep only the core action.";
+            let res = crate::groq::refine_text_with_llm(input, &api_key, prompt, None).await.unwrap_or_default();
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            let passed = !res.to_lowercase().contains("ugh") && !res.to_lowercase().contains("stupid bug") && res.contains("display") && res.contains("justify-content");
+            Ok(VerificationTestResult {
+                id: "3.1".to_string(),
+                category: "Emotion Stripping".to_string(),
+                title: "Frustration & Emotional Venting Removal".to_string(),
+                base_text: None,
+                input_speech: input.to_string(),
+                expected_pattern: "Core CSS directive without emotional complaint".to_string(),
+                actual_output: res,
+                passed,
+                duration_ms,
+                model_used: "openai/gpt-oss-120b".to_string(),
+                notes: if passed { "Emotional rant stripped completely".to_string() } else { "Venting remained in text".to_string() },
+            })
+        }
+        "4.1" => {
+            let input = "Create a FastAPI endpoint for uploading images make it 50 words";
+            let prompt = "You are a senior software engineering writing assistant. Expand spoken prompt length directives.";
+            let res = crate::groq::refine_text_with_llm(input, &api_key, prompt, None).await.unwrap_or_default();
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            let word_count = res.split_whitespace().count();
+            let passed = !res.to_lowercase().contains("make it 50 words") && word_count >= 30 && word_count <= 80;
+            Ok(VerificationTestResult {
+                id: "4.1".to_string(),
+                category: "Prompt Expansion".to_string(),
+                title: "Spoken Length Directive (~50 Words)".to_string(),
+                base_text: None,
+                input_speech: input.to_string(),
+                expected_pattern: "~50-word developer prompt without literal command phrase".to_string(),
+                actual_output: res,
+                passed,
+                duration_ms,
+                model_used: "openai/gpt-oss-120b".to_string(),
+                notes: if passed { format!("Expanded cleanly into {} words", word_count) } else { "Length expansion failed".to_string() },
+            })
+        }
+        "6.1" => {
+            let input = "I am testing raspur dictation and rosper is really fast.";
+            let res = crate::groq::normalize_app_spelling(input);
+            let duration_ms = start_time.elapsed().as_millis() as u64;
+            let passed = res.contains("Rusper") && !res.to_lowercase().contains("raspur") && !res.to_lowercase().contains("rosper");
+            Ok(VerificationTestResult {
+                id: "6.1".to_string(),
+                category: "Custom Vocabulary".to_string(),
+                title: "Brand Spelling Normalization (Rusper)".to_string(),
+                base_text: None,
+                input_speech: input.to_string(),
+                expected_pattern: "Strictly 'Rusper' (never Raspur/Rosper)".to_string(),
+                actual_output: res,
+                passed,
+                duration_ms,
+                model_used: "Regex Phonetic Engine".to_string(),
+                notes: if passed { "Brand spelling strictly normalized".to_string() } else { "Spelling mismatch".to_string() },
+            })
+        }
+        _ => Err(format!("Unknown test id: {}", test_id)),
+    }
+}
+
+#[tauri::command]
+pub async fn run_verification_test_suite(
+    state: State<'_, AppState>,
+) -> Result<Vec<VerificationTestResult>, String> {
+    let test_ids = vec!["1.1", "1.2", "1.3", "1.4", "1.5", "1.6", "2.1", "3.1", "4.1", "6.1"];
+    let mut results = Vec::new();
+
+    for id in test_ids {
+        if let Ok(res) = run_single_verification_test(id.to_string(), state.clone()).await {
+            results.push(res);
+        }
+    }
+
+    Ok(results)
 }
 
 

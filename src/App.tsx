@@ -6,13 +6,24 @@ import Dashboard from './Dashboard';
 import AudioReactiveWaveform from './components/AudioReactiveWaveform';
 import { openExternalUrl } from './utils/opener';
 
+type HudMode = 'dictate' | 'smart_edit';
+
+interface UiStatePayload {
+  state?: 'recording' | 'processing' | 'review' | 'settings' | 'idle' | 'no_speech';
+  mode?: HudMode;
+  hasSelection?: boolean;
+  selectionPreview?: string;
+  error?: string;
+}
+
 export default function App() {
   const isDashboard = window.location.hash.includes('dashboard');
   if (isDashboard) {
     return <Dashboard />;
   }
 
-  const [viewState, setViewState] = useState<'recording' | 'processing' | 'review' | 'settings'>('recording');
+  const [viewState, setViewState] = useState<'recording' | 'processing' | 'review' | 'settings' | 'no_speech'>('recording');
+  const [hudMode, setHudMode] = useState<HudMode>('dictate');
   const [resultText, setResultText] = useState('');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
@@ -100,23 +111,43 @@ export default function App() {
 
   // Listen for backend UI state, silence timeout, max recording duration, and transcription events
   useEffect(() => {
-    const unlistenUI = listen<string>('ui-state', (event) => {
-      if (event.payload === 'recording') {
-        setViewState('recording');
-        setResultText('');
-        invoke<string>('get_dictation_mode')
-          .then((m) => {
-            if (m === 'push_to_talk' || m === 'interactive') {
-              setDictationMode(m);
-              invoke('sync_window_size', { mode: m }).catch(() => {});
-            }
-          })
-          .catch(() => {});
-      } else if (event.payload === 'processing') {
-        setViewState('processing');
-      } else if (event.payload === 'settings') {
-        setViewState('settings');
+    const unlistenUI = listen<string | UiStatePayload>('ui-state', (event) => {
+      if (typeof event.payload === 'string') {
+        if (event.payload === 'recording') {
+          setViewState('recording');
+          setResultText('');
+        } else if (event.payload === 'processing') {
+          setViewState('processing');
+        } else if (event.payload === 'settings') {
+          setViewState('settings');
+        } else if (event.payload === 'no_speech') {
+          setViewState('no_speech');
+        }
+      } else if (event.payload && typeof event.payload === 'object') {
+        const p = event.payload;
+        if (p.mode) {
+          setHudMode(p.mode);
+        }
+        if (p.state === 'recording') {
+          setViewState('recording');
+          setResultText('');
+        } else if (p.state === 'processing') {
+          setViewState('processing');
+        } else if (p.state === 'settings') {
+          setViewState('settings');
+        } else if (p.state === 'no_speech') {
+          setViewState('no_speech');
+        }
       }
+
+      invoke<string>('get_dictation_mode')
+        .then((m) => {
+          if (m === 'push_to_talk' || m === 'interactive') {
+            setDictationMode(m);
+            invoke('sync_window_size', { mode: m }).catch(() => {});
+          }
+        })
+        .catch(() => {});
     });
 
     const unlistenTranscript = listen<string>('transcription-result', (event) => {
@@ -164,6 +195,7 @@ export default function App() {
         showToast('⚠️ No active text field detected. Click into an app to paste.', 'warning');
         return;
       }
+      setViewState('processing');
       await invoke('accept_text');
     } catch (err) {
       console.error('Accept text error:', err);
@@ -304,7 +336,7 @@ export default function App() {
           )}
         </AnimatePresence>
 
-        <AnimatePresence mode="wait">
+        <AnimatePresence>
           {/* State 1: Recording View */}
           {viewState === 'recording' && (
             <motion.div
@@ -312,7 +344,8 @@ export default function App() {
               initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              className={`flex ${isPushToTalk ? 'items-center justify-center w-full h-full' : 'flex-col justify-center flex-1 gap-2'}`}
+              transition={{ duration: 0.1, ease: 'easeOut' }}
+              className={`flex ${isPushToTalk ? 'items-center justify-center w-full h-full' : 'flex-col justify-center flex-1 gap-1.5'}`}
             >
               {isPushToTalk ? (
                 <div className="flex-1 flex items-center justify-center overflow-hidden w-full h-full px-2">
@@ -355,6 +388,7 @@ export default function App() {
               initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
+              transition={{ duration: 0.1, ease: 'easeOut' }}
               className={`flex items-center justify-center gap-2.5 overflow-hidden ${
                 isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-xl px-4 my-auto'
               }`}
@@ -363,8 +397,24 @@ export default function App() {
                 <div className="absolute inset-0 border-2 border-white/20 border-t-white rounded-full animate-spin" />
               </div>
               <span className="font-ui font-medium text-white tracking-wide text-xs truncate">
-                Transcribing...
+                {hudMode === 'smart_edit' ? 'Smart Editing...' : 'Transcribing...'}
               </span>
+            </motion.div>
+          )}
+
+          {/* State: No Speech Detected Feedback */}
+          {viewState === 'no_speech' && (
+            <motion.div
+              key="no_speech"
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              transition={{ duration: 0.12, ease: 'easeOut' }}
+              className={`flex items-center justify-center gap-1.5 overflow-hidden text-amber-300 font-ui text-xs font-medium select-none ${
+                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-xl px-4 my-auto'
+              }`}
+            >
+              <span>🔇 No speech detected</span>
             </motion.div>
           )}
 
@@ -377,7 +427,7 @@ export default function App() {
               exit={{ opacity: 0, y: -4 }}
               className="flex flex-col justify-between flex-1 gap-2 pt-0.5"
             >
-              <div className="skeuo-inner-socket px-3.5 py-2.5 rounded-xl text-xs text-zinc-100 max-h-24 overflow-y-auto break-words leading-relaxed font-code select-text">
+              <div className="skeuo-inner-socket px-3.5 py-2 rounded-xl text-xs text-zinc-100 max-h-24 overflow-y-auto break-words leading-relaxed font-code select-text">
                 {resultText}
               </div>
 
@@ -408,7 +458,6 @@ export default function App() {
               </div>
             </motion.div>
           )}
-
 
           {/* State 4: Settings View */}
           {viewState === 'settings' && (
