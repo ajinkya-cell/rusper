@@ -40,6 +40,7 @@ pub fn restore_active_foreground_window() {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 fn create_keydown_input(vk: u16) -> INPUT {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::MapVirtualKeyW;
     INPUT {
@@ -77,7 +78,7 @@ fn create_keyup_input(vk: u16) -> INPUT {
 pub fn suppress_alt_menu_activation() {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-        VK_ESCAPE, VK_LMENU, VK_MENU, VK_RMENU,
+        VK_LMENU, VK_MENU, VK_RMENU,
     };
 
     let is_alt_down = (unsafe { GetAsyncKeyState(VK_MENU as i32) } as u16 & 0x8000) != 0
@@ -86,7 +87,7 @@ pub fn suppress_alt_menu_activation() {
 
     if is_alt_down {
         unsafe {
-            // 1. Send harmless dummy key event (VK_NONAME: 0xFC) to satisfy Windows that another key was struck with Alt, preventing SC_KEYMENU
+            // Send harmless dummy key event (VK_NONAME: 0xFC) to satisfy Windows that another key was struck with Alt, preventing SC_KEYMENU without cancelling text selections
             let mut dummy = [
                 INPUT {
                     r#type: INPUT_KEYBOARD,
@@ -114,14 +115,7 @@ pub fn suppress_alt_menu_activation() {
                 },
             ];
             SendInput(2, dummy.as_mut_ptr(), std::mem::size_of::<INPUT>() as i32);
-
-            // 2. Also send an Escape tap if Windows window titlebar menu opened
-            let mut esc = [
-                create_keydown_input(VK_ESCAPE),
-                create_keyup_input(VK_ESCAPE),
-            ];
-            SendInput(2, esc.as_mut_ptr(), std::mem::size_of::<INPUT>() as i32);
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(5));
         }
     }
 }

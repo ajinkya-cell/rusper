@@ -413,51 +413,64 @@ pub fn save_system_prompt_str(prompt: &str) {
     let _ = std::fs::write(&legacy_file, prompt);
 }
 
+#[cfg(target_os = "windows")]
+fn apply_pure_hwnd(hwnd_val: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_DONOTROUND,
+    };
+    use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+
+    unsafe {
+        // 1. Prevent Windows 11 default window frame rounding
+        let corner_pref: u32 = DWMWCP_DONOTROUND as u32;
+        let _ = DwmSetWindowAttribute(
+            hwnd_val,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner_pref as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+
+        // 2. Remove Windows 11 1px border line
+        let color_none: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE
+        let _ = DwmSetWindowAttribute(
+            hwnd_val,
+            DWMWA_BORDER_COLOR as u32,
+            &color_none as *const _ as *const _,
+            std::mem::size_of::<u32>() as u32,
+        );
+
+        // 3. Ensure window stays top-most above all foreground applications without forcing visibility
+        SetWindowPos(
+            hwnd_val,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+
+        // 4. Force immediate DirectComposition and GDI repaint to purge black boxes after sleep/wake
+        InvalidateRect(hwnd_val, std::ptr::null(), 1);
+        UpdateWindow(hwnd_val);
+    }
+}
+
 pub fn apply_pure_window_attributes(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::Graphics::Dwm::{
-            DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
-            DWMWCP_DONOTROUND,
-        };
-        use windows_sys::Win32::Foundation::HWND;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-        };
+    if let Ok(hwnd) = window.hwnd() {
+        apply_pure_hwnd(hwnd.0 as _);
+    }
+}
 
-        if let Ok(hwnd) = window.hwnd() {
-            let hwnd_val = hwnd.0 as HWND;
-            unsafe {
-                // 1. Prevent Windows 11 default window frame rounding
-                let corner_pref: u32 = DWMWCP_DONOTROUND as u32;
-                let _ = DwmSetWindowAttribute(
-                    hwnd_val,
-                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-                    &corner_pref as *const _ as *const _,
-                    std::mem::size_of::<u32>() as u32,
-                );
-
-                // 2. Remove Windows 11 1px border line
-                let color_none: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE
-                let _ = DwmSetWindowAttribute(
-                    hwnd_val,
-                    DWMWA_BORDER_COLOR as u32,
-                    &color_none as *const _ as *const _,
-                    std::mem::size_of::<u32>() as u32,
-                );
-
-                // 3. Ensure window stays top-most above all foreground applications
-                SetWindowPos(
-                    hwnd_val,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
-        }
+pub fn apply_pure_window_attributes_to_window(window: &tauri::Window) {
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        apply_pure_hwnd(hwnd.0 as _);
     }
 }
 
@@ -465,7 +478,10 @@ pub fn apply_pure_window_attributes(window: &tauri::WebviewWindow) {
 pub async fn sync_window_size(app: AppHandle, mode: String) -> Result<(), String> {
     if let Some(main_window) = app.get_webview_window("main") {
         apply_pure_window_attributes(&main_window);
-        if let Ok(Some(monitor)) = main_window.primary_monitor() {
+        let monitor_opt = main_window.current_monitor().ok().flatten()
+            .or_else(|| main_window.primary_monitor().ok().flatten());
+
+        if let Some(monitor) = monitor_opt {
             let monitor_size = monitor.size();
             let scale_factor = monitor.scale_factor();
             let (w_logical, h_logical) = if mode == "push_to_talk" {
@@ -489,6 +505,16 @@ pub async fn sync_window_size(app: AppHandle, mode: String) -> Result<(), String
             let _ = main_window.set_position(tauri::PhysicalPosition::new(x, y));
             apply_pure_window_attributes(&main_window);
         }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn force_window_redraw(app: AppHandle) -> Result<(), String> {
+    let mode = get_saved_mode_str();
+    sync_window_size(app.clone(), mode).await?;
+    if let Some(main_window) = app.get_webview_window("main") {
+        apply_pure_window_attributes(&main_window);
     }
     Ok(())
 }
@@ -592,6 +618,13 @@ pub async fn stop_recording_and_process(
         None
     };
 
+    // If selection capture is still in flight, wait briefly so we don't drop smart edit mode
+    let mut sel_attempts = 0;
+    while state.is_capturing_selection.load(Ordering::SeqCst) && sel_attempts < 20 {
+        tokio::time::sleep(tokio::time::Duration::from_millis(15)).await;
+        sel_attempts += 1;
+    }
+
     let active_selection = state.active_selected_text.lock().ok().and_then(|mut g| g.take());
     let clipboard_snapshot = state.smart_edit_clipboard_snapshot.lock().ok().and_then(|mut g| g.take());
 
@@ -682,6 +715,14 @@ pub async fn accept_text(window: WebviewWindow, state: State<'_, AppState>) -> R
 
 #[tauri::command]
 pub async fn cancel_popover(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    if state.is_recording.load(Ordering::SeqCst) {
+        if let Ok(mut guard) = ACTIVE_RECORDER.lock() {
+            if let Some(recorder) = guard.take() {
+                let _ = recorder.stop();
+            }
+        }
+        state.is_recording.store(false, Ordering::SeqCst);
+    }
     let snapshot = state.smart_edit_clipboard_snapshot.lock().ok().and_then(|mut g| g.take());
     crate::smart_edit::restore_clipboard(snapshot);
     state.is_smart_edit.store(false, Ordering::SeqCst);

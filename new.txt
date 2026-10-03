@@ -1,0 +1,414 @@
+================================================================================
+🎙️ RUSPER AI VOICE DICTATION — MASTER VIDEO DEMONSTRATION SCRIPT
+================================================================================
+Target File: new.txt
+Project: Rusper (The Blazingly Fast, Privacy-First AI Voice Dictation OS for Windows)
+Video Duration: ~8 - 10 Minutes
+Recording Format: Screen Capture + Picture-in-Picture (or Voiceover)
+Style: Crisp, High-Energy, Professional Developer / Creator Showcase
+
+================================================================================
+📋 PRE-RECORDING CHECKLIST (DO BEFORE PRESSING RECORD)
+================================================================================
+1. [ ] Launch Rusper on your Windows machine (ensure tray icon is visible).
+2. [ ] Ensure your free Groq API key (`gsk_...`) is configured and active.
+3. [ ] Set Global Trigger hotkey to `ScrollLock` (or `Alt + Space` / preferred key).
+4. [ ] Have the following test apps open and arranged on screen:
+       - Visual Studio Code / Cursor (with an empty or code file open)
+       - Windows Notepad or Text Editor (with sample base texts ready)
+       - Windows Terminal / PowerShell
+       - Slack / Discord / Gmail Compose Window
+5. [ ] Microphone input selected and tested in the Audio & Devices tab.
+
+================================================================================
+🎬 SCENE-BY-SCENE DEMONSTRATION SCRIPT
+================================================================================
+
+--------------------------------------------------------------------------------
+SCENE 1: THE HOOK & INTRODUCTION
+⏱️ Time: 0:00 - 0:50
+--------------------------------------------------------------------------------
+
+🖥️ SCREEN ACTION:
+• Start on a sleek desktop background with the Rusper Apple-glassmorphism
+  Dashboard open in the center of the screen.
+• Show the tray icon and the lightweight floating HUD.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"If you’ve ever looked at modern AI voice dictation tools like Wispr Flow or 
+Superwhisper, they all have two huge problems: they charge you fifteen to twenty 
+dollars every single month, and they route your private voice data through heavy, 
+sluggish cloud proxies.
+
+Today, I’m showing you Rusper. 
+
+Rusper is a blazingly fast, 100% free, open-source AI voice dictation companion 
+built natively in Rust and Tauri v2 for Windows. It connects directly to your own 
+free Groq Cloud API key, transcribing speech at over two hundred words per minute 
+with sub-300 millisecond latency using Whisper Large v3 Turbo. 
+
+In this video, I’m going to demonstrate everything: how our 5 AI Prompt Engines 
+work, how Voice Smart Edit lets you highlight and rewrite text anywhere in 
+Windows, and how App-Aware Context formats your speech automatically across IDEs, 
+terminals, emails, and chats. Let's dive right in."
+
+
+--------------------------------------------------------------------------------
+SCENE 2: DASHBOARD TOUR & AUDIO ENGINE
+⏱️ Time: 0:50 - 1:50
+--------------------------------------------------------------------------------
+
+🖥️ SCREEN ACTION:
+• Click through the 7-tab sidebar in the Rusper Dashboard:
+  1. Click '⚡ AI Engine & Keys' -> highlight the Groq API key field and Whisper model selector.
+  2. Click '🎙️ Audio & Devices' -> click '▶ Test Live Levels'. Speak into the mic to show the 20-bar visualizer and decibel meter reacting in real-time. Then click '⏹ Stop Testing'.
+  3. Click '🎯 Dictation Modes' -> show 'Interactive Review' vs 'Push-to-Talk Capsule'.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Let’s start with a quick look at the Rusper Control Center. We engineered this 
+with an Apple-inspired glassmorphism interface featuring translucent acrylic 
+materials and fluid spring animations.
+
+Under 'AI Engine & Keys', you simply bring your own free Groq API key. There are 
+zero middleware servers and zero telemetry—your voice payload streams over 
+direct encrypted HTTPS to Groq’s ultra-fast LPUs, running Whisper at 216 times 
+real-time speed.
+
+Under 'Audio & Devices', Rusper uses native Windows WASAPI capture at 16kHz mono. 
+You get a live hardware decibel meter and a 20-bar reactive visualizer so you can 
+test gain levels and verify your mic before dictating.
+
+Next, under 'Dictation Modes', Rusper gives you two distinct operating workflows: 
+Push-to-Talk Capsule and Interactive Review. Let’s see both in action."
+
+
+--------------------------------------------------------------------------------
+SCENE 3: DUAL OPERATING MODES & INSTANT TEXT INJECTION
+⏱️ Time: 1:50 - 3:10
+--------------------------------------------------------------------------------
+
+🖥️ SCREEN ACTION:
+• Switch mode to 'Push-to-Talk Capsule'.
+• Open Notepad or a blank VS Code document.
+• Hold down the hotkey (e.g. ScrollLock). Show the sleek mini pill capsule appear 
+  with the dual-harmonic audio waveform moving in sync with your voice.
+• Speak the demo sentence below. Release the key.
+• Watch the text paste automatically in ~200ms into the document caret.
+
+🗣️ LIVE SPOKEN INPUT (HOLD SCROLLLOCK & SPEAK INTO RUSPER):
+"Rusper runs natively in Rust, taking less than 25 megabytes of RAM while delivering instant speech to text."
+
+✨ EXPECTED ON-SCREEN RESULT:
+Rusper runs natively in Rust, taking less than 25 megabytes of RAM while delivering instant speech to text.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"In Push-to-Talk Capsule mode, you simply hold down your hotkey while speaking. 
+The moment you release the key, Rusper captures your window handle, clears 
+hardware modifier keys to prevent cursor runaway, and injects the text cleanly 
+at your caret in under three hundred milliseconds. Zero clicks needed.
+
+Now let’s look at Interactive Review Mode."
+
+🖥️ SCREEN ACTION:
+• In Dashboard, switch to 'Interactive Review' (or keep your hotkey).
+• Tap the hotkey once in Notepad. The floating card expands with live timer and waveform.
+• Speak the demo phrase, then press Enter or click 'Done'.
+• Show the transcribed text inside the review socket.
+• Press 'R' on your keyboard to demonstrate instant Re-record. Speak again, press Enter to paste.
+• Press 'Ctrl + Z' to show 1-key instant undo reverting the whole block.
+
+🗣️ LIVE SPOKEN INPUT (TAP SCROLLLOCK & SPEAK INTO RUSPER):
+"Testing the interactive review card with keyboard shortcuts."
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"With Interactive Review, tapping your hotkey brings up an interactive card. 
+You can review the transcript, press 'R' to instantly re-record, press 'Escape' 
+to dismiss, or press 'Enter' to paste. And if you ever change your mind, a single 
+Ctrl+Z cleanly undos the entire injected block."
+
+
+--------------------------------------------------------------------------------
+SCENE 4: ALL 5 PROMPT ENGINES (IN-DEPTH LIVE DEMO)
+⏱️ Time: 3:10 - 6:00
+--------------------------------------------------------------------------------
+
+🖥️ SCREEN ACTION:
+• Switch to Dashboard -> '🧠 Prompt Engine' tab.
+• Show the 5 pre-tuned personas.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Now let’s look at the brain of Rusper: the Multi-Persona Prompt Engine. 
+Voice dictation is only as good as its post-processing. Most apps just give you 
+raw Whisper text full of 'ums', 'ahs', and stuttered mistakes. 
+
+Rusper includes five pre-tuned LLM personas that turn raw stream-of-consciousness 
+speech into polished, publication-ready prose."
+
+---
+DEMO 4.1: 🔥 SMART SELF-CORRECTION & EMOTION STRIPPING (BANGER)
+---
+🖥️ SCREEN ACTION:
+• Select Persona 1: '🔥 Smart Self-Correction & Emotion Stripping (Banger)'.
+• Focus an empty document in Notepad or Slack.
+• Trigger dictation and speak deliberately with emotional frustration, 
+  backtracking on dates, times, and plans.
+
+🗣️ LIVE SPOKEN INPUT (SPEAK INTO RUSPER):
+"Ugh I am so sick of this stupid bug, whatever, let's schedule the release sync for Tuesday at 10am... actually no scratch that, 10am is too early let's do Wednesday at 2pm in room 4B... wait room 4A because the projector is working there."
+
+✨ EXPECTED ON-SCREEN RESULT:
+Schedule the release sync for Wednesday at 2:00 PM in room 4A.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Look at that result! It completely stripped out the emotional complaint at the 
+start, erased the discarded Tuesday and Room 4B plans, and outputted only the 
+finalized decision: Wednesday at 2:00 PM in room 4A. That's real verbal self-correction."
+
+---
+DEMO 4.2: ✉️ PROFESSIONAL EMAIL & WORKPLACE MESSAGE
+---
+🖥️ SCREEN ACTION:
+• In Dashboard, select Persona 2: '✉️ Professional Email & Workplace Message'.
+• Switch to a Gmail compose window or Slack.
+• Trigger dictation and speak a rambling thought update.
+
+🗣️ LIVE SPOKEN INPUT (SPEAK INTO RUSPER):
+"hey team quick update we finished the backend api endpoints and tomorrow... wait monday morning we are deploying to staging so please send over your test cases by friday afternoon"
+
+✨ EXPECTED ON-SCREEN RESULT:
+Hi Team,
+
+Quick update: we have completed the backend API endpoints. We are scheduled to deploy to staging on Monday morning, so please send over your test cases by Friday afternoon.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Persona 2 instantly organizes unstructured voice rambles into executive-ready 
+emails with proper paragraph formatting, polite greetings, and clean punctuation."
+
+---
+DEMO 4.3: 💻 DEVELOPER & TECHNICAL SPECIFICATION (WITH SPOKEN PROMPT EXPANSION)
+---
+🖥️ SCREEN ACTION:
+• In Dashboard, select Persona 3: '💻 Developer & Technical Specification'.
+• Switch to VS Code or Claude/ChatGPT input.
+• Trigger dictation and speak a technical requirement with a SPOKEN LENGTH DIRECTIVE ("make it 50 words").
+
+🗣️ LIVE SPOKEN INPUT (SPEAK INTO RUSPER):
+"create a fast api endpoint for uploading images make it 50 words"
+
+✨ EXPECTED ON-SCREEN RESULT:
+Create a FastAPI endpoint `/upload/image` accepting multipart image files (`PNG`, `JPEG`, `WebP`) with a 10MB size limit. Validate MIME types, generate unique UUID filenames, stream chunks asynchronously to local storage or an S3 bucket, and return a JSON payload with the file URL, size, and upload timestamp.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"This is a massive superpower for developers and AI prompting. When you're using 
+the Developer persona, Rusper detects spoken length directives like 'make it 50 words' 
+or 'enhance this prompt'. It strips out the command cue, extracts your seed idea, 
+and dynamically synthesizes an architectural specification with parameter types, 
+backticks, and error handling ready for Cursor or ChatGPT."
+
+---
+DEMO 4.4: 📝 EXECUTIVE SUMMARY & ACTION ITEMS
+---
+🖥️ SCREEN ACTION:
+• In Dashboard, select Persona 4: '📝 Executive Summary & Action Items'.
+• Focus an empty Obsidian or Notion document.
+• Trigger dictation with a quick meeting brain dump.
+
+🗣️ LIVE SPOKEN INPUT (SPEAK INTO RUSPER):
+"In our product meeting we decided to migrate from Postgres to Redis for session caching, Sarah will lead the database migration, Alex is responsible for load testing the cluster, and we will do the production rollout next Friday."
+
+✨ EXPECTED ON-SCREEN RESULT:
+- **Session Caching**: Migrate from PostgreSQL to Redis.
+- **Lead Assignee**: Sarah to lead database migration.
+- **Infrastructure**: Alex to conduct cluster load testing.
+- **Target Launch**: Production rollout scheduled for next Friday.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Persona 4 extracts key action items and decisions into structured markdown 
+bullet points with bold headers—perfect for meeting notes and standup recaps."
+
+---
+DEMO 4.5: ✍️ CLEAN VERBATIM (STRICT ORIGINAL WORDS)
+---
+🖥️ SCREEN ACTION:
+• In Dashboard, select Persona 5: '✍️ Minimal Polish & Clean Verbatim'.
+• Trigger dictation in a document and speak.
+
+🗣️ LIVE SPOKEN INPUT (SPEAK INTO RUSPER):
+"Um, we are going to, like, review the quarterly roadmap tomorrow at noon."
+
+✨ EXPECTED ON-SCREEN RESULT:
+We are going to review the quarterly roadmap tomorrow at noon.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"And for legal notes, exact quotes, or creative writing, Clean Verbatim keeps 
+one hundred percent of your exact phrasing while removing stutters and adding 
+proper punctuation."
+
+
+--------------------------------------------------------------------------------
+SCENE 5: VOICE SMART EDIT (HIGHLIGHT & TRANSFORM)
+⏱️ Time: 6:00 - 8:15
+--------------------------------------------------------------------------------
+
+🖥️ SCREEN ACTION:
+• Open a text document showing several sample sentences.
+• Explain the unified Smart Edit workflow: you don't need a separate mode. 
+  If you highlight text, Rusper automatically acts as an AI editor. If no text 
+  is highlighted, it dictates normally!
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Now let’s look at one of the most exciting features in Rusper: Voice Smart Edit. 
+
+You don’t need to switch apps, copy text into ChatGPT, and paste it back. 
+In any app across Windows, you simply highlight existing text, press your Rusper 
+hotkey, speak what you want done, and Rusper rewrites the highlighted text in place. 
+
+Let’s run through the top transformation workflows."
+
+---
+DEMO 5.1: HIGHLIGHT & CONDENSE / SHORTEN
+---
+🖥️ SCREEN ACTION:
+• Highlight this text in Notepad / VS Code:
+  "We are currently in the process of reviewing several different architectural options for our upcoming database migration project, and we plan to finalize our decision sometime next week."
+• Press ScrollLock. Speak the voice command. Release/Enter.
+
+🗣️ LIVE SPOKEN INPUT (SPEAK INTO RUSPER):
+"make it shorter and direct"
+
+✨ EXPECTED ON-SCREEN RESULT (REPLACES SELECTION IN-PLACE):
+We are reviewing architectural options for our database migration and will finalize our decision next week.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Boom! Selected text replaced in-place, cutting word count by 50% while preserving the exact core meaning."
+
+---
+DEMO 5.2: HIGHLIGHT & TONE SHIFT (CASUAL TO EXECUTIVE FORMAL)
+---
+🖥️ SCREEN ACTION:
+• Highlight this casual Slack message:
+  "hey guys, api is broken and we cant launch today, maybe tomorrow if john fixes it"
+• Press ScrollLock. Speak the command.
+
+🗣️ LIVE SPOKEN INPUT (SPEAK INTO RUSPER):
+"make it sound like a professional executive status update"
+
+✨ EXPECTED ON-SCREEN RESULT (REPLACES SELECTION IN-PLACE):
+Hi Team,
+
+Please be advised that the launch is temporarily postponed due to an API issue currently under investigation. We are working on a resolution and anticipate deploying tomorrow once verification is complete.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Casual team banter converted into a crisp corporate announcement in under a second."
+
+---
+DEMO 5.3: HIGHLIGHT & TARGETED ENTITY REPLACEMENT
+---
+🖥️ SCREEN ACTION:
+• Highlight this calendar note:
+  "Our team standup will take place on Tuesday at 10:00 AM in Conference Room B with the marketing department."
+• Press ScrollLock. Speak the command.
+
+🗣️ LIVE SPOKEN INPUT (SPEAK INTO RUSPER):
+"change Tuesday to Friday at 2:30 PM in Room A and replace marketing with engineering"
+
+✨ EXPECTED ON-SCREEN RESULT (REPLACES SELECTION IN-PLACE):
+Our team standup will take place on Friday at 2:30 PM in Conference Room A with the engineering department.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Look how precise that is: day, time, room, and department were all updated, 
+while preserving the rest of the sentence perfectly."
+
+---
+DEMO 5.4: HIGHLIGHT & CONVERT TO MARKDOWN BULLETS
+---
+🖥️ SCREEN ACTION:
+• Highlight this paragraph:
+  "For the launch we need to configure DNS records, verify SSL certificates, run load tests on the cluster, and send notification emails to early access users."
+• Press ScrollLock. Speak the command.
+
+🗣️ LIVE SPOKEN INPUT (SPEAK INTO RUSPER):
+"turn this into a clean checklist with bullet points"
+
+✨ EXPECTED ON-SCREEN RESULT (REPLACES SELECTION IN-PLACE):
+- Configure DNS records
+- Verify SSL certificates
+- Run load tests on the cluster
+- Send notification emails to early access users
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Instant structural transformation into clean markdown checkboxes or bullet points."
+
+---
+DEMO 5.5: HIGHLIGHT & MULTI-LANGUAGE TRANSLATION
+---
+🖥️ SCREEN ACTION:
+• Highlight this welcome greeting:
+  "Welcome to our new platform. Please let us know if you need any assistance getting started."
+• Press ScrollLock. Speak the command.
+
+🗣️ LIVE SPOKEN INPUT (SPEAK INTO RUSPER):
+"translate this to Spanish"
+
+✨ EXPECTED ON-SCREEN RESULT (REPLACES SELECTION IN-PLACE):
+Bienvenido a nuestra nueva plataforma. Por favor, háganos saber si necesita ayuda para comenzar.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Accurate, context-preserving translation directly inside whatever input box you're working in."
+
+
+--------------------------------------------------------------------------------
+SCENE 6: APP-AWARE CONTEXT, CUSTOM VOCABULARY & TEST LAB
+⏱️ Time: 8:15 - 9:15
+--------------------------------------------------------------------------------
+
+🖥️ SCREEN ACTION:
+• Open Dashboard -> '📚 Custom Vocabulary' tab.
+• Show the 'App-Aware Context Formatting' switch. Click 'Scan Context ↻' to show it detected VS Code or Terminal.
+• Show custom vocabulary terms: `Rusper`, `kubectl`, `PostgreSQL`, `FastAPI`, `TailwindCSS`.
+• Switch to Dashboard -> '🧪 Smart Edit & Test Lab' tab. Click '⚡ Run Verification Suite' and show the 10/10 automated tests passing with sub-millisecond latencies.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"Rusper also features App-Aware Context Intelligence. By querying Windows native 
+APIs, Rusper identifies whether you’re typing in VS Code, Windows Terminal, 
+Outlook, or Discord. Inside VS Code, it automatically preserves camelCase and 
+markdown backticks. Inside Windows Terminal, it emits clean CLI flags like 
+`--release`.
+
+And with the Custom Vocabulary Engine, specialized tech jargon like `kubectl`, 
+`FastAPI`, and the brand name `Rusper` will never be misheard or misspelled.
+
+We even built in a dedicated Smart Edit and AI Test Lab right inside the 
+Dashboard where you can run interactive sandbox tests and verify our 
+automated test suite with a single click."
+
+
+--------------------------------------------------------------------------------
+SCENE 7: SUMMARY & CONCLUSION
+⏱️ Time: 9:15 - 9:45
+--------------------------------------------------------------------------------
+
+🖥️ SCREEN ACTION:
+• Return to the Rusper Dashboard on the '💡 Why Rusper' story tab or main screen.
+• Show GitHub repository page and release download link.
+
+🎙️ VOICEOVER (SAY TO AUDIENCE):
+"To wrap it up: Rusper gives you the fastest, most capable voice dictation 
+experience on Windows.
+- Sub-300 millisecond latency via Groq LPUs.
+- Push-to-Talk and Interactive Review modes.
+- 5 multi-persona prompt engines.
+- Voice Smart Edit to highlight and rewrite anything in place.
+- App-Aware context adaptation.
+- And zero monthly subscriptions.
+
+Rusper is completely open source under AGPLv3. You can download the Windows 
+installer right now from the GitHub releases page linked in the description below.
+
+If you enjoyed this demo, please drop a star on GitHub, subscribe for more 
+developer tools, and let me know in the comments how you're using Rusper in your 
+daily workflow. Thanks for watching, and speak freely!"
+
+================================================================================
+🎉 END OF SCRIPT
+================================================================================

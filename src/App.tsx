@@ -9,7 +9,7 @@ import { openExternalUrl } from './utils/opener';
 type HudMode = 'dictate' | 'smart_edit';
 
 interface UiStatePayload {
-  state?: 'recording' | 'processing' | 'review' | 'settings' | 'idle' | 'no_speech';
+  state?: 'recording' | 'processing' | 'injected' | 'review' | 'settings' | 'idle' | 'no_speech';
   mode?: HudMode;
   hasSelection?: boolean;
   selectionPreview?: string;
@@ -22,7 +22,7 @@ export default function App() {
     return <Dashboard />;
   }
 
-  const [viewState, setViewState] = useState<'recording' | 'processing' | 'review' | 'settings' | 'no_speech'>('recording');
+  const [viewState, setViewState] = useState<'recording' | 'processing' | 'injected' | 'review' | 'settings' | 'no_speech'>('recording');
   const [hudMode, setHudMode] = useState<HudMode>('dictate');
   const [resultText, setResultText] = useState('');
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -118,6 +118,8 @@ export default function App() {
           setResultText('');
         } else if (event.payload === 'processing') {
           setViewState('processing');
+        } else if (event.payload === 'injected') {
+          setViewState('injected');
         } else if (event.payload === 'settings') {
           setViewState('settings');
         } else if (event.payload === 'no_speech') {
@@ -133,6 +135,8 @@ export default function App() {
           setResultText('');
         } else if (p.state === 'processing') {
           setViewState('processing');
+        } else if (p.state === 'injected') {
+          setViewState('injected');
         } else if (p.state === 'settings') {
           setViewState('settings');
         } else if (p.state === 'no_speech') {
@@ -170,9 +174,43 @@ export default function App() {
       showToast('🔇 No audio detected for 15s. Dictation auto-paused.', 'warning');
     });
 
-    const unlistenMaxDuration = listen('max-duration-reached', () => {
+    const unlistenMaxDuration = listen('max-duration-reached', async () => {
       showToast('⏱️ Max recording limit reached (90s). Processing audio...', 'info');
-      handleStopRecording();
+      setViewState('processing');
+      try {
+        const text = await invoke<string>('stop_recording_and_process');
+        const clean = text ? text.trim() : '';
+        const currentMode = await invoke<string>('get_dictation_mode').catch(() => dictationMode);
+        if (currentMode === 'push_to_talk') {
+          if (clean && clean !== '(No audio detected)' && clean !== '(No speech detected)') {
+            setViewState('injected');
+            await invoke('accept_text');
+          } else {
+            setViewState('no_speech');
+            setTimeout(() => {
+              invoke('cancel_popover').catch(() => {});
+            }, 800);
+          }
+        } else {
+          // Interactive Mode: resize window to review card dimensions before showing
+          await invoke('sync_window_size', { mode: 'interactive' }).catch(() => {});
+          if (!clean || clean === '(No audio detected)' || clean === '(No speech detected)') {
+            setResultText('(No audio detected)');
+            showToast('🔇 No audio detected. Left input field blank.', 'warning');
+          } else {
+            setResultText(clean);
+          }
+          setViewState('review');
+        }
+      } catch (err) {
+        console.error('Auto-stop processing error:', err);
+        if (dictationMode === 'push_to_talk') {
+          invoke('cancel_popover').catch(() => {});
+        } else {
+          setResultText(`Error: ${err}`);
+          setViewState('review');
+        }
+      }
     });
 
     return () => {
@@ -182,7 +220,7 @@ export default function App() {
       unlistenSilence.then((fn) => fn());
       unlistenMaxDuration.then((fn) => fn());
     };
-  }, [showToast, handleStopRecording]);
+  }, [showToast, dictationMode]);
 
   const handleAcceptText = useCallback(async () => {
     if (!resultText || resultText === '(No audio detected)' || resultText === '(No speech detected)') {
@@ -195,12 +233,29 @@ export default function App() {
         showToast('⚠️ No active text field detected. Click into an app to paste.', 'warning');
         return;
       }
-      setViewState('processing');
+      setViewState('injected');
       await invoke('accept_text');
     } catch (err) {
       console.error('Accept text error:', err);
     }
   }, [resultText, showToast]);
+
+  // Recover from sleep / laptop lid close & reopen by forcing window redrawing
+  useEffect(() => {
+    const handleWakeOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        invoke('force_window_redraw').catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', handleWakeOrFocus);
+    window.addEventListener('focus', handleWakeOrFocus);
+    window.addEventListener('resize', handleWakeOrFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', handleWakeOrFocus);
+      window.removeEventListener('focus', handleWakeOrFocus);
+      window.removeEventListener('resize', handleWakeOrFocus);
+    };
+  }, []);
 
   const handleRedoRecording = useCallback(async () => {
     setResultText('');
@@ -277,7 +332,7 @@ export default function App() {
   return (
     <main
       tabIndex={-1}
-      className="flex items-center justify-center w-full h-full p-0 m-0 bg-transparent overflow-hidden outline-none focus:outline-none border-none select-none"
+      className="hud-capsule-root flex items-center justify-center w-full h-full p-0 m-0 bg-transparent overflow-hidden outline-none focus:outline-none border-none select-none"
     >
       <motion.div
         tabIndex={-1}
@@ -399,6 +454,25 @@ export default function App() {
               <span className="font-ui font-medium text-white tracking-wide text-xs truncate">
                 {hudMode === 'smart_edit' ? 'Smart Editing...' : 'Transcribing...'}
               </span>
+            </motion.div>
+          )}
+
+          {/* State: Injected / Pasted Feedback */}
+          {viewState === 'injected' && (
+            <motion.div
+              key="injected"
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              transition={{ duration: 0.12, ease: 'easeOut' }}
+              className={`flex items-center justify-center gap-1.5 overflow-hidden text-emerald-400 font-ui text-xs font-semibold select-none ${
+                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-xl px-4 my-auto'
+              }`}
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="20 6 9 17 4 12"></polyline>
+              </svg>
+              <span>Pasted ✓</span>
             </motion.div>
           )}
 

@@ -248,7 +248,11 @@ impl AudioRecorder {
         let sample_format = config.sample_format();
         let stream_config = config.into();
 
-        let err_fn = |err| log::error!("An error occurred on audio stream: {}", err);
+        let handle_err = app_handle.clone();
+        let err_fn = move |err| {
+            log::warn!("An audio stream error occurred (possible sleep/device disconnect): {}", err);
+            let _ = handle_err.emit("audio-device-error", format!("{}", err));
+        };
 
         let stream = match sample_format {
             SampleFormat::F32 => device.build_input_stream(
@@ -301,6 +305,7 @@ impl AudioRecorder {
         if let Ok(mut silence_guard) = SILENCE_START.lock() {
             *silence_guard = None;
         }
+        AUTO_STOP_TRIGGERED.store(false, Ordering::SeqCst);
         if let Some(stream) = self.stream.take() {
             drop(stream);
         }
@@ -341,6 +346,7 @@ static SILENCE_START: Mutex<Option<Instant>> = Mutex::new(None);
 static RECORDING_START: Mutex<Option<Instant>> = Mutex::new(None);
 static SILENCE_EMITTED: AtomicBool = AtomicBool::new(false);
 static MAX_DURATION_EMITTED: AtomicBool = AtomicBool::new(false);
+pub static AUTO_STOP_TRIGGERED: AtomicBool = AtomicBool::new(false);
 static LAST_RECORDING_EMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn emit_volume(samples: &[f32], app_handle: &AppHandle, buffer: &Arc<Mutex<Vec<f32>>>) {
@@ -355,6 +361,7 @@ fn emit_volume(samples: &[f32], app_handle: &AppHandle, buffer: &Arc<Mutex<Vec<f
             *guard = Some(now);
             SILENCE_EMITTED.store(false, Ordering::SeqCst);
             MAX_DURATION_EMITTED.store(false, Ordering::SeqCst);
+            AUTO_STOP_TRIGGERED.store(false, Ordering::SeqCst);
             LAST_RECORDING_EMIT.store(0, Ordering::SeqCst);
             let mut silence_guard = SILENCE_START.lock().unwrap();
             *silence_guard = None;
@@ -365,6 +372,7 @@ fn emit_volume(samples: &[f32], app_handle: &AppHandle, buffer: &Arc<Mutex<Vec<f
     // 1. Check 90-Second Max Recording Hard Limit
     if now.duration_since(rec_start).as_secs() >= 90 {
         if !MAX_DURATION_EMITTED.swap(true, Ordering::SeqCst) {
+            AUTO_STOP_TRIGGERED.store(true, Ordering::SeqCst);
             let _ = app_handle.emit("max-duration-reached", true);
         }
     }

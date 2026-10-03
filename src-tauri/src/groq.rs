@@ -84,7 +84,24 @@ fn sanitize_refined_text(raw: &str) -> String {
         .replace('\u{2007}', " ")
         .replace('\u{FEFF}', "");
 
-    // 3. Trim leading and trailing quotes if the model wrapped output in quotes
+    // 3. Strip surrounding markdown fences or triple quotes if present
+    if text.starts_with("```") {
+        if let Some(first_nl) = text.find('\n') {
+            text = text[first_nl + 1..].to_string();
+        }
+        if text.ends_with("```") {
+            text = text[..text.len() - 3].to_string();
+        }
+        text = text.trim().to_string();
+    }
+    if text.starts_with("\"\"\"") && text.ends_with("\"\"\"") && text.len() >= 6 {
+        text = text[3..text.len() - 3].trim().to_string();
+    }
+    if text.starts_with("'''") && text.ends_with("'''") && text.len() >= 6 {
+        text = text[3..text.len() - 3].trim().to_string();
+    }
+
+    // 4. Trim leading and trailing quotes if the model wrapped output in quotes
     let cleaned = text
         .trim_matches(|c: char| c == '"' || c == '\'' || c == '`')
         .trim()
@@ -96,9 +113,7 @@ fn sanitize_refined_text(raw: &str) -> String {
 const FALLBACK_MODELS: &[&str] = &[
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
-    "groq/compound-mini",
-    "groq/compound",
-    "qwen/qwen3.6-27b",
+    "qwen/qwen3.8-27b",
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
 ];
@@ -113,6 +128,7 @@ Your job: apply INSTRUCTION to SELECTED_TEXT and output ONLY the resulting text.
 
 Rules:
 - Output the edited text and nothing else. No preamble, no explanation, no quotation marks around the result, no "Here's the edited version:".
+- Do not enclose your output in triple quotes ("""), quotation marks, or markdown fences. Output ONLY the raw edited text directly.
 - Apply only the change the instruction asks for. Do not rewrite parts of the text the instruction didn't address.
 - Preserve the original language, tone, and formatting (code stays code, markdown stays markdown, lists stay lists) unless the instruction explicitly asks to change them.
 - Perform translation, summarization, expansion, formalization, simplification, grammar fixes, tense changes, restructuring, etc. directly on SELECTED_TEXT when asked.

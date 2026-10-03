@@ -22,6 +22,7 @@ use std::time::Instant;
 use crate::injector::copy_and_inject_text;
 
 static RECORDING_START_INSTANT: Mutex<Option<Instant>> = Mutex::new(None);
+static RECORDING_SESSION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn parse_shortcut_str(s: &str) -> Option<Shortcut> {
     let parts: Vec<&str> = s.split('+').map(|p| p.trim()).collect();
@@ -145,6 +146,8 @@ pub fn run() {
                                 return;
                             }
 
+                            let session_id = RECORDING_SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
+
                             // Mark recording active immediately to prevent key repeat bursts
                             state.is_recording.store(true, Ordering::SeqCst);
                             if let Ok(mut guard) = RECORDING_START_INSTANT.lock() {
@@ -173,6 +176,7 @@ pub fn run() {
                             }
                             let is_terminal = ctx.app_category == "terminal";
 
+                            state.is_capturing_selection.store(true, Ordering::SeqCst);
                             let handle = app.clone();
                             let mode_sz = mode.clone();
                             tauri::async_runtime::spawn(async move {
@@ -202,21 +206,24 @@ pub fn run() {
                                         *snap = None;
                                     }
                                 }
+                                state.is_capturing_selection.store(false, Ordering::SeqCst);
 
-                                // 5. Now display overlay HUD
-                                if let Some(window) = handle.get_webview_window("main") {
-                                    commands::apply_pure_window_attributes(&window);
-                                    let _ = commands::sync_window_size(handle.clone(), mode_sz).await;
-                                    let _ = window.show();
-                                    commands::apply_pure_window_attributes(&window);
+                                // 5. Now display overlay HUD ONLY if this session is still active (prevents race condition cancelling processing)
+                                if RECORDING_SESSION_ID.load(Ordering::SeqCst) == session_id && state.is_recording.load(Ordering::SeqCst) {
+                                    if let Some(window) = handle.get_webview_window("main") {
+                                        commands::apply_pure_window_attributes(&window);
+                                        let _ = commands::sync_window_size(handle.clone(), mode_sz).await;
+                                        let _ = window.show();
+                                        commands::apply_pure_window_attributes(&window);
 
-                                    let preview = capture.selected_text.as_ref().map(|t| t.chars().take(80).collect::<String>());
-                                    let _ = handle.emit("ui-state", serde_json::json!({
-                                        "state": "recording",
-                                        "mode": if has_selection { "smart_edit" } else { "dictate" },
-                                        "hasSelection": has_selection,
-                                        "selectionPreview": preview,
-                                    }));
+                                        let preview = capture.selected_text.as_ref().map(|t| t.chars().take(80).collect::<String>());
+                                        let _ = handle.emit("ui-state", serde_json::json!({
+                                            "state": "recording",
+                                            "mode": if has_selection { "smart_edit" } else { "dictate" },
+                                            "hasSelection": has_selection,
+                                            "selectionPreview": preview,
+                                        }));
+                                    }
                                 }
                             });
                         } else {
@@ -252,6 +259,7 @@ pub fn run() {
                                 return;
                             }
 
+                            let session_id = RECORDING_SESSION_ID.fetch_add(1, Ordering::SeqCst) + 1;
                             state.is_recording.store(true, Ordering::SeqCst);
                             if let Ok(mut guard) = RECORDING_START_INSTANT.lock() {
                                 *guard = Some(Instant::now());
@@ -276,6 +284,7 @@ pub fn run() {
                             }
                             let is_terminal = ctx.app_category == "terminal";
 
+                            state.is_capturing_selection.store(true, Ordering::SeqCst);
                             let handle = app.clone();
                             let mode_sz = mode.clone();
                             tauri::async_runtime::spawn(async move {
@@ -304,35 +313,50 @@ pub fn run() {
                                         *snap = None;
                                     }
                                 }
+                                state.is_capturing_selection.store(false, Ordering::SeqCst);
 
-                                if let Some(window) = handle.get_webview_window("main") {
-                                    commands::apply_pure_window_attributes(&window);
-                                    let _ = commands::sync_window_size(handle.clone(), mode_sz).await;
-                                    let _ = window.show();
-                                    commands::apply_pure_window_attributes(&window);
+                                if RECORDING_SESSION_ID.load(Ordering::SeqCst) == session_id && state.is_recording.load(Ordering::SeqCst) {
+                                    if let Some(window) = handle.get_webview_window("main") {
+                                        commands::apply_pure_window_attributes(&window);
+                                        let _ = commands::sync_window_size(handle.clone(), mode_sz).await;
+                                        let _ = window.show();
+                                        commands::apply_pure_window_attributes(&window);
 
-                                    let preview = capture.selected_text.as_ref().map(|t| t.chars().take(80).collect::<String>());
-                                    let _ = handle.emit("ui-state", serde_json::json!({
-                                        "state": "recording",
-                                        "mode": if has_selection { "smart_edit" } else { "dictate" },
-                                        "hasSelection": has_selection,
-                                        "selectionPreview": preview,
-                                    }));
+                                        let preview = capture.selected_text.as_ref().map(|t| t.chars().take(80).collect::<String>());
+                                        let _ = handle.emit("ui-state", serde_json::json!({
+                                            "state": "recording",
+                                            "mode": if has_selection { "smart_edit" } else { "dictate" },
+                                            "hasSelection": has_selection,
+                                            "selectionPreview": preview,
+                                        }));
+                                    }
                                 }
                             });
                         }
                     } else if event.state() == ShortcutState::Released {
                         if mode == "push_to_talk" {
+                            // If auto-stopped by 90s limit or silence timeout while key was physically held, release is a clean no-op
+                            if crate::audio::AUTO_STOP_TRIGGERED.swap(false, Ordering::SeqCst) {
+                                return;
+                            }
                             if state.is_recording.load(Ordering::SeqCst) {
-                                let is_smart = state.is_smart_edit.load(Ordering::SeqCst);
                                 if let Some(window) = app.get_webview_window("main") {
-                                    let _ = app.emit("ui-state", serde_json::json!({
-                                        "state": "processing",
-                                        "mode": if is_smart { "smart_edit" } else { "dictate" },
-                                    }));
                                     let handle = app.clone();
                                     tauri::async_runtime::spawn(async move {
                                         let state = handle.state::<AppState>();
+
+                                        // Wait briefly if selection capture is still completing
+                                        let mut sel_attempts = 0;
+                                        while state.is_capturing_selection.load(Ordering::SeqCst) && sel_attempts < 20 {
+                                            tokio::time::sleep(tokio::time::Duration::from_millis(15)).await;
+                                            sel_attempts += 1;
+                                        }
+
+                                        let is_smart = state.is_smart_edit.load(Ordering::SeqCst);
+                                        let _ = handle.emit("ui-state", serde_json::json!({
+                                            "state": "processing",
+                                            "mode": if is_smart { "smart_edit" } else { "dictate" },
+                                        }));
                                         
                                         // Wait briefly if recording stream is still initializing
                                         let mut attempts = 0;
@@ -348,12 +372,16 @@ pub fn run() {
                                             Ok(transcript) => {
                                                 let text = transcript.trim().to_string();
                                                 if commands::is_meaningful_speech(&text) && text != "(No audio detected)" && text != "(No speech detected)" {
+                                                    let _ = handle.emit("ui-state", serde_json::json!({
+                                                        "state": "injected",
+                                                        "mode": if is_smart { "smart_edit" } else { "dictate" },
+                                                    }));
                                                     let _ = tokio::task::spawn_blocking(move || {
                                                         let _ = copy_and_inject_text(&text);
                                                     }).await;
 
-                                                    // Keep the animated Transcribing... loader visible until the text has physically appeared in the active editor
-                                                    tokio::time::sleep(tokio::time::Duration::from_millis(450)).await;
+                                                    // Keep brief visual feedback that text has landed
+                                                    tokio::time::sleep(tokio::time::Duration::from_millis(350)).await;
                                                 } else {
                                                     // Show brief gentle feedback for silence / empty voice
                                                     let _ = handle.emit("ui-state", serde_json::json!({
@@ -377,6 +405,20 @@ pub fn run() {
                 })
                 .build(),
         )
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                tauri::WindowEvent::ScaleFactorChanged { .. } | tauri::WindowEvent::Resized(_) => {
+                    commands::apply_pure_window_attributes_to_window(window);
+                }
+                tauri::WindowEvent::Focused(focused) if *focused => {
+                    commands::apply_pure_window_attributes_to_window(window);
+                }
+                _ => {}
+            }
+        })
         .setup(|app| {
             // Load Saved API Key
             if let Some(key) = commands::get_saved_api_key() {
@@ -396,6 +438,7 @@ pub fn run() {
             commands::save_overlay_position_str(&saved_pos);
 
             if let Some(main_window) = app.get_webview_window("main") {
+                let _ = main_window.hide();
                 commands::apply_pure_window_attributes(&main_window);
                 let handle = app.handle().clone();
                 let mode_clone = saved_mode.clone();
@@ -475,6 +518,7 @@ pub fn run() {
             start_mic_test,
             stop_mic_test,
             sync_window_size,
+            force_window_redraw,
             open_external_url,
             test_prompt_expansion,
             get_custom_vocabulary,
