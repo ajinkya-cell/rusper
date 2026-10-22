@@ -3587,6 +3587,7 @@ dependencies = [
  "dotenvy",
  "enigo",
  "env_logger",
+ "futures-util",
  "hound",
  "log",
  "regex",

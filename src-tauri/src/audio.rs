@@ -230,12 +230,18 @@ impl AudioRecorder {
         let temp_dir = std::env::temp_dir();
         let output_path = temp_dir.join("flow_dictate_recording.wav");
 
+        // Write Whisper's native format (16 kHz mono) instead of the device format:
+        // a 48 kHz stereo mic otherwise uploads 6x the bytes for the same transcript.
+        let in_rate = config.sample_rate().0;
+        let in_channels = config.channels();
+        let out_rate = in_rate.min(WHISPER_SAMPLE_RATE);
         let spec = WavSpec {
-            channels: config.channels(),
-            sample_rate: config.sample_rate().0,
+            channels: 1,
+            sample_rate: out_rate,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };
+        let mut downsampler = MonoDownsampler::new(in_channels, in_rate, out_rate);
 
         let writer = WavWriter::create(&output_path, spec)
             .map_err(|e| format!("Failed to create WAV writer: {}", e))?;
@@ -258,7 +264,7 @@ impl AudioRecorder {
             SampleFormat::F32 => device.build_input_stream(
                 &stream_config,
                 move |data: &[f32], _| {
-                    write_input_data_f32(data, &writer_clone);
+                    write_mono(data.iter().copied(), &mut downsampler, &writer_clone);
                     emit_volume(data, &app_handle, &buffer_clone);
                 },
                 err_fn,
@@ -267,8 +273,8 @@ impl AudioRecorder {
             SampleFormat::I16 => device.build_input_stream(
                 &stream_config,
                 move |data: &[i16], _| {
-                    write_input_data_i16(data, &writer_clone);
                     let f32_samples: Vec<f32> = data.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
+                    write_mono(f32_samples.iter().copied(), &mut downsampler, &writer_clone);
                     emit_volume(&f32_samples, &app_handle, &buffer_clone);
                 },
                 err_fn,
@@ -278,6 +284,7 @@ impl AudioRecorder {
                 &stream_config,
                 move |data: &[u16], _| {
                     let f32_samples: Vec<f32> = data.iter().map(|&s| (s as f32 - u16::MAX as f32 / 2.0) / (u16::MAX as f32 / 2.0)).collect();
+                    write_mono(f32_samples.iter().copied(), &mut downsampler, &writer_clone);
                     emit_volume(&f32_samples, &app_handle, &buffer_clone);
                 },
                 err_fn,
@@ -318,24 +325,120 @@ impl AudioRecorder {
     }
 }
 
-fn write_input_data_f32(input: &[f32], writer: &SharedWriter) {
-    if let Ok(mut guard) = writer.lock() {
-        if let Some(ref mut w) = *guard {
-            for &sample in input {
-                let sample_i16 = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                let _ = w.write_sample(sample_i16);
+/// Whisper resamples everything to 16 kHz mono server-side, so recording at that
+/// rate loses nothing the model would use.
+pub const WHISPER_SAMPLE_RATE: u32 = 16_000;
+
+/// Downmixes interleaved frames to mono and downsamples by averaging each
+/// output period (a box filter, which also suppresses aliasing). Handles
+/// non-integer ratios such as 44.1 kHz → 16 kHz; state persists across callbacks.
+pub struct MonoDownsampler {
+    channels: usize,
+    step: f64,
+    pos: f64,
+    sum: f32,
+    count: u32,
+    frame_sum: f32,
+    frame_fill: usize,
+}
+
+impl MonoDownsampler {
+    pub fn new(channels: u16, in_rate: u32, out_rate: u32) -> Self {
+        Self {
+            channels: channels.max(1) as usize,
+            step: in_rate as f64 / out_rate.max(1) as f64,
+            pos: 0.0,
+            sum: 0.0,
+            count: 0,
+            frame_sum: 0.0,
+            frame_fill: 0,
+        }
+    }
+
+    pub fn push(&mut self, interleaved: impl Iterator<Item = f32>, mut emit: impl FnMut(f32)) {
+        for sample in interleaved {
+            self.frame_sum += sample;
+            self.frame_fill += 1;
+            if self.frame_fill < self.channels {
+                continue;
+            }
+            let mono = self.frame_sum / self.channels as f32;
+            self.frame_sum = 0.0;
+            self.frame_fill = 0;
+
+            self.sum += mono;
+            self.count += 1;
+            self.pos += 1.0;
+            if self.pos >= self.step {
+                emit(self.sum / self.count as f32);
+                self.sum = 0.0;
+                self.count = 0;
+                self.pos -= self.step;
             }
         }
     }
 }
 
-fn write_input_data_i16(input: &[i16], writer: &SharedWriter) {
+fn write_mono(input: impl Iterator<Item = f32>, downsampler: &mut MonoDownsampler, writer: &SharedWriter) {
     if let Ok(mut guard) = writer.lock() {
         if let Some(ref mut w) = *guard {
-            for &sample in input {
-                let _ = w.write_sample(sample);
-            }
+            downsampler.push(input, |sample| {
+                let _ = w.write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
+            });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(channels: u16, in_rate: u32, input: &[f32]) -> Vec<f32> {
+        let mut ds = MonoDownsampler::new(channels, in_rate, WHISPER_SAMPLE_RATE.min(in_rate));
+        let mut out = Vec::new();
+        ds.push(input.iter().copied(), |s| out.push(s));
+        out
+    }
+
+    #[test]
+    fn stereo_48k_becomes_one_third_mono_samples() {
+        // 1 s of 48 kHz stereo → 16 000 mono samples.
+        let input = vec![0.25f32; 48_000 * 2];
+        let out = run(2, 48_000, &input);
+        assert_eq!(out.len(), 16_000);
+        assert!(out.iter().all(|&s| (s - 0.25).abs() < 1e-6));
+    }
+
+    #[test]
+    fn downmix_averages_channels() {
+        // Left = 0.5, right = -0.1 → mono 0.2.
+        let input: Vec<f32> = (0..4800).flat_map(|_| [0.5f32, -0.1]).collect();
+        let out = run(2, 48_000, &input);
+        assert!(out.iter().all(|&s| (s - 0.2).abs() < 1e-6));
+    }
+
+    #[test]
+    fn non_integer_ratio_keeps_duration() {
+        // 1 s at 44.1 kHz mono → ~16 000 samples.
+        let out = run(1, 44_100, &vec![0.1f32; 44_100]);
+        assert!((out.len() as i64 - 16_000).abs() <= 1, "got {}", out.len());
+    }
+
+    #[test]
+    fn already_16k_mono_passes_through() {
+        let input: Vec<f32> = (0..1600).map(|i| (i as f32 / 1600.0) - 0.5).collect();
+        assert_eq!(run(1, 16_000, &input), input);
+    }
+
+    #[test]
+    fn state_carries_across_callbacks() {
+        let mut ds = MonoDownsampler::new(2, 48_000, 16_000);
+        let mut out = Vec::new();
+        // Split a 1-second buffer at an odd point (mid-frame, mid-period).
+        let input = vec![0.3f32; 48_000 * 2];
+        ds.push(input[..12_345].iter().copied(), |s| out.push(s));
+        ds.push(input[12_345..].iter().copied(), |s| out.push(s));
+        assert_eq!(out.len(), 16_000);
     }
 }
 
@@ -348,6 +451,20 @@ static SILENCE_EMITTED: AtomicBool = AtomicBool::new(false);
 static MAX_DURATION_EMITTED: AtomicBool = AtomicBool::new(false);
 pub static AUTO_STOP_TRIGGERED: AtomicBool = AtomicBool::new(false);
 static LAST_RECORDING_EMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Audio callbacks (~10 ms each) in the current/last recording that were loud enough to be voice.
+static VOICED_CALLBACKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Raw RMS above this (~ -36 dBFS) counts as voice; the silence timer uses 0.008 (~ -42 dBFS).
+const VOICE_RMS_THRESHOLD: f32 = 0.015;
+/// About 0.15 s of voiced audio means a person actually spoke.
+const MIN_VOICED_CALLBACKS: u32 = 15;
+
+/// Whether the last recording contained real speech energy. Whisper invents
+/// "Thank you." / "Bye." from silence; when the mic clearly heard a voice, those
+/// phrases are what the user said and must not be discarded.
+pub fn last_recording_had_voice() -> bool {
+    VOICED_CALLBACKS.load(Ordering::SeqCst) >= MIN_VOICED_CALLBACKS
+}
 
 fn emit_volume(samples: &[f32], app_handle: &AppHandle, buffer: &Arc<Mutex<Vec<f32>>>) {
     if samples.is_empty() { return; }
@@ -363,6 +480,7 @@ fn emit_volume(samples: &[f32], app_handle: &AppHandle, buffer: &Arc<Mutex<Vec<f
             MAX_DURATION_EMITTED.store(false, Ordering::SeqCst);
             AUTO_STOP_TRIGGERED.store(false, Ordering::SeqCst);
             LAST_RECORDING_EMIT.store(0, Ordering::SeqCst);
+            VOICED_CALLBACKS.store(0, Ordering::SeqCst);
             let mut silence_guard = SILENCE_START.lock().unwrap();
             *silence_guard = None;
         }
@@ -380,6 +498,9 @@ fn emit_volume(samples: &[f32], app_handle: &AppHandle, buffer: &Arc<Mutex<Vec<f
     let sum_sq: f32 = samples.iter().map(|s| s * s).sum();
     let rms = (sum_sq / samples.len() as f32).sqrt();
     let scaled_rms = calculate_db_normalized_volume(rms);
+    if rms >= VOICE_RMS_THRESHOLD {
+        VOICED_CALLBACKS.fetch_add(1, Ordering::SeqCst);
+    }
 
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

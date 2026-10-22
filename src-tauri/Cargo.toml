@@ -28,6 +28,7 @@ anyhow = "1.0"
 log = "0.4"
 env_logger = "0.11"
 tokio-util = { version = "0.7", features = ["codec"] }
+futures-util = "0.3"
 dotenvy = "0.15"
 regex = "1.10"
 

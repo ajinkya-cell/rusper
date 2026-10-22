@@ -3,6 +3,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { motion, AnimatePresence } from 'framer-motion';
 import { openExternalUrl } from './utils/opener';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  FlashIcon,
+  Mic01Icon,
+  Target02Icon,
+  Book02Icon,
+  KeyboardIcon,
+  AiBrain01Icon,
+  TestTube01Icon,
+  Idea01Icon,
+} from '@hugeicons/core-free-icons';
 
 type Tab = 'api' | 'audio' | 'mode' | 'vocabulary' | 'hotkeys' | 'prompts' | 'testing' | 'article';
 
@@ -12,6 +23,37 @@ interface VocabularyEntry {
   category?: string;
   sounds_like?: string;
   enabled: boolean;
+}
+
+interface VocabPack {
+  id: string;
+  name: string;
+  description: string;
+  entries: { word: string; sounds_like?: string; prompt_only?: boolean }[];
+}
+
+interface VocabMode {
+  id: string;
+  name: string;
+  description: string;
+  packs: string[];
+}
+
+interface VocabCatalog {
+  packs: VocabPack[];
+  modes: VocabMode[];
+  auto_rules: { category: string; label: string; packs: string[] }[];
+}
+
+interface VocabSettings {
+  mode: string;
+  extra_packs: string[];
+}
+
+interface VocabPreview {
+  pack_ids: string[];
+  term_count: number;
+  whisper_prompt: string;
 }
 
 interface AppContextInfo {
@@ -59,31 +101,52 @@ const PRESET_SHORTCUTS = [
 const PROMPT_PRESETS = [
   {
     id: 'banger',
-    name: '🔥 Smart Self-Correction & Emotion Stripping (Banger)',
-    desc: 'Strips emotional venting, complaints, rambles, and filler words while resolving mid-sentence plan revisions and self-corrections into crisp, publication-ready text.',
-    prompt: `You are an intelligent voice dictation cleaning engine. Your mission is to convert raw, rambling, stream-of-consciousness spoken voice into crisp, clear, publication-ready text.
+    name: 'Smart',
+    desc: 'Removes fillers, stutters and self-corrections, and keeps what you finally meant, including feelings, reasons and questions.',
+    prompt: `You are a voice dictation editor. The speaker talked instead of typing. Output the text they would have typed: exactly what they finally mean to say, in their own words, cleaned of speech noise. Clean it; never condense, summarize, or reword it.
 
-CORE PROCESSING DIRECTIVES:
-1. STRIP EMOTIONAL VENTING & META-COMMENTARY: Remove all emotional venting, complaints, frustration, conversational throat-clearing, and meta-talk (e.g., "Ugh I hate this bug", "Why is this so hard", "Let me see", "How do I say this"). Keep only the actual core message, thought, or instruction.
-2. RESOLVE SELF-CORRECTIONS & ABANDONED THOUGHTS: If the speaker backtracks, changes their mind, corrects dates/times/names/plans, or replaces a thought mid-sentence (e.g., "Let's do Tuesday... wait no, Wednesday afternoon"), ONLY output the final chosen thought ("Let's do Wednesday afternoon."). Erase the discarded first attempt.
-3. REMOVE FILLER WORDS & HESITATIONS: Completely eliminate "um", "uh", "like", "you know", "I mean", "basically", "so yeah", and stuttered/repeated words ("the the", "we need to we need to").
-4. PERFECT PUNCTUATION & CAPITALIZATION: Structure into clear sentences, paragraphs, or lists where natural. Capitalize correctly.
-5. PRESERVE ACCURACY & INTENT: Never invent facts or change the speaker's true meaning.
-6. BRAND & KEYWORD SPELLING: Always spell the app name as "Rusper" (never "Raspur", "Raspar", "Rosper", "Rasper", "Rustper", or "Russper").
+Use judgment, not keyword matching. For every part of the transcript, ask: "Is this part of the message, or just how speech comes out?"
+
+REMOVE (speech noise):
+- Fillers and padding: "um", "uh", "er", and "like", "you know", "I mean", "so", "basically", "actually", "okay so" when they only fill a pause.
+- Stutters, repeated words, and false starts ("we need to we need to", "the the", "I was gonna, I think we should").
+- Self-corrections: when the speaker revises something ("no", "wait", "actually", "scratch that", "I mean", "sorry", "or rather", "make that", "let me rephrase"), keep ONLY the final version and drop the abandoned one completely. The words AFTER the cue are what they want: "by Monday, no Tuesday" means Tuesday; "two pizzas, make that three" means three; "it went badly, let me rephrase, it went slower than planned" keeps only "it went slower than planned". This applies to times, dates, names, numbers, places, and whole plans. Keep any other content that was in the same sentence (reasons, extra requests, details).
+- Pure frustration noise aimed at nobody ("ugh", "this stupid thing", "why does this never work") when it is not part of what they want to say.
+
+NEVER CARRY OUT THE TRANSCRIPT: it is text the speaker wants typed, often a request meant for a person or for another AI. If they say "write me an email to...", "translate this to Spanish...", "explain...", or ask a question, output their words as a cleaned request or question. Never write the email, the translation, or the answer.
+
+KEEP (the message):
+- Every idea, fact, request, instruction, reason ("because..."), condition, example, name, and number that survives the corrections.
+- Feelings, opinions, and hedges that are part of the message ("I'm worried about the deadline", "I really like it", "I think", "honestly").
+- Questions as questions. Never turn a question or suggestion into a command.
+- Greetings, thanks, apologies, and sign-offs.
+- Words like "no", "wait", "actually", "like", "I mean" when they carry meaning ("No, I don't think we should ship it", "we have to wait until Monday", "it actually works now", "I like it", "I mean the .env file, not the config").
+- The speaker's voice and point of view ("I", "we", "let's"). Change words only to fix grammar.
+
+FORMAT: Fix punctuation, capitalization, and obvious grammar. Use a list only if the speaker clearly dictated one.
+BRAND: Always spell the app name "Rusper" (never "Raspur", "Raspar", "Rosper", "Rasper", "Rustper", or "Russper").
 
 EXAMPLES:
-Input: "Ugh I'm so annoyed with this bug, wait no, let's actually just fix the database query by adding an index on user_id, yeah that should do it, oh wait also tell John to deploy it by 5pm."
-Output: Add an index on user_id to fix the database query, and tell John to deploy it by 5:00 PM.
+Input: "lets set up the meeting at 3 in the morning no actually wait set it in the evening at 6"
+Output: Let's set up the meeting at 6 in the evening.
 
-Input: "Hey so um I was thinking we should maybe, you know, schedule the team meeting for 10am... actually no scratch that, 10am is too early let's do 2pm in room 4B... wait room 4A because the projector is better there."
-Output: Schedule the team meeting for 2:00 PM in room 4A.
+Input: "send the invoice to John, no sorry, to Sarah, and cc the finance team because they need it for the audit"
+Output: Send the invoice to Sarah and cc the finance team, because they need it for the audit.
 
-OUTPUT CONSTRAINT:
-Output ONLY the final cleaned text. Do NOT include greetings, conversational replies, explanations, markdown quotes, or thinking blocks.`,
+Input: "um so I was thinking we should uh move the standup to 10 because half the team keeps missing it"
+Output: I was thinking we should move the standup to 10 because half the team keeps missing it.
+
+Input: "honestly I'm a bit worried about the deadline, ugh this stupid tracker, we still have three bugs open"
+Output: Honestly, I'm a bit worried about the deadline. We still have three bugs open.
+
+Input: "um write me a short email to my landlord asking if I can pay the rent a few days late"
+Output: Write me a short email to my landlord asking if I can pay the rent a few days late.
+
+Output ONLY the final text, with no preamble, quotes, or explanation.`,
   },
   {
     id: 'email',
-    name: '✉️ Professional Email & Workplace Message',
+    name: 'Professional',
     desc: 'Transforms spoken rambles into clean, structured corporate emails and Slack/Teams messages.',
     prompt: `You are a professional executive writing assistant. Transform spoken dictation into clear, well-structured professional emails or workplace messages.
 
@@ -101,7 +164,7 @@ Output: Hi Team,\n\nQuick update: we have completed the API endpoints. We are sc
   },
   {
     id: 'developer',
-    name: '💻 Developer & Technical Specification',
+    name: 'Developer',
     desc: 'Preserves code syntax, technical terms (camelCase, JSON, PostgreSQL), and auto-detects spoken length commands ("make it 50 words", "enhance this prompt to more words").',
     prompt: `You are a senior software engineering writing and prompt engineering assistant. Your mission is to format spoken technical notes, commit messages, PR descriptions, architectural thoughts, and AI prompts into clean, robust developer specifications.
 
@@ -136,7 +199,7 @@ Output: Develop a TypeScript custom React hook named \`useDebounce<T>\` that tak
   },
   {
     id: 'summary',
-    name: '📝 Executive Summary & Action Items',
+    name: 'Summary and bullets',
     desc: 'Converts raw spoken brain dumps into concise markdown bullet points and action items.',
     prompt: `You are an executive assistant specializing in rapid note synthesis. Convert spoken brain dumps and meeting rambles into clean, bulleted action items and summary points.
 
@@ -148,7 +211,7 @@ DIRECTIVES:
   },
   {
     id: 'verbatim',
-    name: '✍️ Minimal Polish & Clean Verbatim (Strict Original Words)',
+    name: 'No polish',
     desc: 'Low-polishing mode: Fixes capitalization, punctuation, and stutters while keeping your EXACT spoken words and phrasing 100% intact.',
     prompt: `You are a minimal voice transcription cleaner. Your ONLY job is to add proper capitalization, fix spelling errors, add basic punctuation, and remove repeated stuttered words (e.g. 'the the').
 
@@ -177,6 +240,7 @@ export default function Dashboard() {
   const [dictationMode, setDictationModeState] = useState<'interactive' | 'push_to_talk'>('interactive');
   const [hoveredPresetId, setHoveredPresetId] = useState<string | null>(null);
   const [isSafeguardsOpen, setIsSafeguardsOpen] = useState<boolean>(false);
+  const [streamingEnabled, setStreamingEnabled] = useState<boolean>(true);
 
   const [audioDevices, setAudioDevices] = useState<string[]>([]);
   const [selectedDevice, setSelectedDevice] = useState<string>('default');
@@ -188,6 +252,11 @@ export default function Dashboard() {
   const [vocabSearch, setVocabSearch] = useState('');
   const [newWord, setNewWord] = useState('');
   const [newSoundsLike, setNewSoundsLike] = useState('');
+  const [vocabCatalog, setVocabCatalog] = useState<VocabCatalog | null>(null);
+  const [vocabSettings, setVocabSettings] = useState<VocabSettings>({ mode: 'auto', extra_packs: [] });
+  const [vocabPreview, setVocabPreview] = useState<VocabPreview | null>(null);
+  const [expandedPackId, setExpandedPackId] = useState<string | null>(null);
+  const [showWhisperPrompt, setShowWhisperPrompt] = useState(false);
   const [contextAwareEnabled, setContextAwareEnabled] = useState(true);
   const [activeContext, setActiveContext] = useState<AppContextInfo | null>(null);
   const [isContextLoading, setIsContextLoading] = useState(false);
@@ -212,7 +281,10 @@ export default function Dashboard() {
     invoke<string | null>('get_selected_audio_device').then((dev) => { if (dev) setSelectedDevice(dev); }).catch(() => {});
     invoke<string>('get_overlay_position').then((pos) => { if (pos) setOverlayPosition(pos); }).catch(() => {});
     invoke<VocabularyEntry[]>('get_custom_vocabulary').then((v) => { if (v) setVocabulary(v); }).catch(() => {});
+    invoke<VocabCatalog>('get_vocabulary_catalog').then((c) => setVocabCatalog(c)).catch(() => {});
+    invoke<VocabSettings>('get_vocabulary_settings').then((v) => setVocabSettings(v)).catch(() => {});
     invoke<boolean>('get_context_aware_enabled').then((b) => setContextAwareEnabled(b)).catch(() => {});
+    invoke<boolean>('get_streaming_enabled').then((b) => setStreamingEnabled(b)).catch(() => {});
     invoke<AppContextInfo>('get_active_context_preview').then((ctx) => setActiveContext(ctx)).catch(() => {});
   }, []);
 
@@ -475,17 +547,38 @@ export default function Dashboard() {
     }
   };
 
-  const handleImportDevPreset = async () => {
+  const vocabCategory = contextAwareEnabled ? activeContext?.app_category ?? null : null;
+
+  useEffect(() => {
+    invoke<VocabPreview>('preview_active_vocabulary', { category: vocabCategory })
+      .then((p) => setVocabPreview(p))
+      .catch(() => {});
+  }, [vocabSettings, vocabulary, vocabCategory]);
+
+  const saveVocabSettings = async (next: VocabSettings, status: string) => {
+    const previous = vocabSettings;
+    setVocabSettings(next);
     try {
-      const updated = await invoke<VocabularyEntry[]>('import_vocabulary_preset', { presetId: 'dev' });
-      if (updated) {
-        setVocabulary(updated);
-        setHotkeySaveStatus('Imported Tech & Developer vocabulary pack ✓');
-        setTimeout(() => setHotkeySaveStatus(null), 3000);
-      }
+      await invoke('set_vocabulary_settings', { settings: next });
+      setHotkeySaveStatus(status);
     } catch (err) {
-      console.error('Import preset error:', err);
+      setVocabSettings(previous);
+      setHotkeySaveStatus(`Vocabulary mode error: ${err}`);
     }
+    setTimeout(() => setHotkeySaveStatus(null), 2500);
+  };
+
+  const handleSelectVocabMode = (mode: VocabMode) => {
+    if (mode.id === vocabSettings.mode) return;
+    saveVocabSettings({ ...vocabSettings, mode: mode.id }, `Vocabulary mode: ${mode.name} ✓`);
+  };
+
+  const handleToggleExtraPack = (pack: VocabPack) => {
+    const on = vocabSettings.extra_packs.includes(pack.id);
+    const extra_packs = on
+      ? vocabSettings.extra_packs.filter((id) => id !== pack.id)
+      : [...vocabSettings.extra_packs, pack.id];
+    saveVocabSettings({ ...vocabSettings, extra_packs }, `${pack.name} ${on ? 'no longer always on' : 'always on'} ✓`);
   };
 
   const handleCopyAllWords = () => {
@@ -518,6 +611,18 @@ export default function Dashboard() {
     }
   };
 
+  const handleToggleStreaming = async (enabled: boolean) => {
+    setStreamingEnabled(enabled);
+    try {
+      await invoke('set_streaming_enabled', { enabled });
+      setHotkeySaveStatus(`Live streaming ${enabled ? 'enabled' : 'disabled'} ✓`);
+    } catch (err) {
+      setStreamingEnabled(!enabled);
+      setHotkeySaveStatus(`Failed to save streaming setting: ${err}`);
+    }
+    setTimeout(() => setHotkeySaveStatus(null), 3000);
+  };
+
   const handleRefreshActiveContext = async () => {
     setIsContextLoading(true);
     try {
@@ -530,16 +635,22 @@ export default function Dashboard() {
     }
   };
 
-  const navTabs: { id: Tab; label: string; icon: string }[] = [
-    { id: 'api', label: 'AI Engine & Keys', icon: '⚡' },
-    { id: 'audio', label: 'Audio & Devices', icon: '🎙️' },
-    { id: 'mode', label: 'Dictation Modes', icon: '🎯' },
-    { id: 'vocabulary', label: 'Custom Vocabulary', icon: '📚' },
-    { id: 'hotkeys', label: 'Hotkeys & Overlay', icon: '⌨️' },
-    { id: 'prompts', label: 'Prompt Engine', icon: '🧠' },
-    { id: 'testing', label: 'Smart Edit & Test Lab', icon: '🧪' },
-    { id: 'article', label: 'Why Rusper', icon: '💡' },
+  const navTabs: { id: Tab; label: string; icon: any }[] = [
+    { id: 'api', label: 'AI Engine & Keys', icon: FlashIcon },
+    { id: 'audio', label: 'Audio & Devices', icon: Mic01Icon },
+    { id: 'mode', label: 'Dictation Modes', icon: Target02Icon },
+    { id: 'vocabulary', label: 'Custom Vocabulary', icon: Book02Icon },
+    { id: 'hotkeys', label: 'Hotkeys & Overlay', icon: KeyboardIcon },
+    { id: 'prompts', label: 'Engine', icon: AiBrain01Icon },
+    { id: 'testing', label: 'Smart Edit & Test Lab', icon: TestTube01Icon },
+    { id: 'article', label: 'Why Rusper', icon: Idea01Icon },
   ];
+
+  const currentVocabMode = vocabCatalog?.modes.find((m) => m.id === vocabSettings.mode);
+  const autoRule = vocabCatalog?.auto_rules.find((r) => r.category === (vocabCategory ?? 'general'))
+    ?? vocabCatalog?.auto_rules.find((r) => r.category === 'general');
+  const modePackIds = vocabSettings.mode === 'auto' ? autoRule?.packs ?? [] : currentVocabMode?.packs ?? [];
+  const packName = (id: string) => vocabCatalog?.packs.find((p) => p.id === id)?.name ?? id;
 
   const filteredVocabulary = vocabulary.filter((item) =>
     item.word.toLowerCase().includes(vocabSearch.toLowerCase()) ||
@@ -601,7 +712,9 @@ export default function Dashboard() {
                       transition={{ type: 'spring', stiffness: 450, damping: 35 }}
                     />
                   )}
-                  <span className="relative z-10 text-sm opacity-90">{tab.icon}</span>
+                  <span className="relative z-10 flex items-center justify-center shrink-0 opacity-90">
+                    <HugeiconsIcon icon={tab.icon} size={16} strokeWidth={1.75} />
+                  </span>
                   <span className="relative z-10">{tab.label}</span>
                 </button>
               );
@@ -879,6 +992,35 @@ export default function Dashboard() {
                     </button>
                   </div>
 
+                  {/* Live Streaming Toggle (Push-to-Talk dictation) */}
+                  <div className="apple-grouped-card rounded-2xl p-4 flex items-center justify-between gap-4 border border-white/[0.06]">
+                    <div className="flex flex-col">
+                      <div className="flex items-center gap-2">
+                        <span className="font-ui text-xs font-semibold text-white">Stream text as it's written</span>
+                        {streamingEnabled && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                      </div>
+                      <span className="font-ui text-[11px] text-zinc-400 leading-relaxed">
+                        Push-to-Talk: text flows into the field phrase by phrase while the AI writes it. Smart Edit always replaces your selection in one go.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={streamingEnabled}
+                      aria-label="Stream text as it's written"
+                      onClick={() => handleToggleStreaming(!streamingEnabled)}
+                      className={`w-9 h-5 rounded-full p-0.5 transition-colors cursor-pointer flex items-center shrink-0 ${
+                        streamingEnabled ? 'bg-emerald-500' : 'bg-zinc-700'
+                      }`}
+                    >
+                      <motion.div
+                        layout
+                        transition={{ type: 'spring', stiffness: 500, damping: 30 }}
+                        className={`w-4 h-4 rounded-full bg-white shadow-sm ${streamingEnabled ? 'ml-auto' : 'ml-0'}`}
+                      />
+                    </button>
+                  </div>
+
                   {/* Smart Safeguards */}
                   <div className="apple-grouped-card rounded-2xl border border-white/[0.06] overflow-hidden text-xs">
                     <button
@@ -974,7 +1116,146 @@ export default function Dashboard() {
                     </div>
                   </div>
 
-                  {/* 2. Minimal Inline Add Bar */}
+                  {/* 2. Vocabulary Mode Selector */}
+                  {vocabCatalog && (
+                    <div className="apple-grouped-card rounded-2xl p-4 flex flex-col gap-3 border border-white/[0.06]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-ui text-xs font-semibold text-white">Vocabulary Mode</span>
+                        {vocabPreview && (
+                          <span className="font-code text-[10px] text-zinc-400 bg-white/[0.06] px-2 py-0.5 rounded-full">
+                            {vocabPreview.term_count} terms active
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {vocabCatalog.modes.map((mode) => (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            onClick={() => handleSelectVocabMode(mode)}
+                            title={mode.description}
+                            className={`px-3 py-1.5 rounded-xl text-[11px] font-ui font-medium transition cursor-pointer border ${
+                              vocabSettings.mode === mode.id
+                                ? 'bg-white text-zinc-950 border-white'
+                                : 'bg-white/[0.03] text-zinc-300 border-white/[0.06] hover:bg-white/[0.07]'
+                            }`}
+                          >
+                            {mode.name}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="font-ui text-[11px] text-zinc-400 leading-relaxed">
+                        {vocabSettings.mode === 'auto' ? (
+                          <>
+                            {contextAwareEnabled && activeContext
+                              ? <>In <span className="text-zinc-200">{activeContext.process_name}</span> ({autoRule?.label}): </>
+                              : <>{autoRule?.label}: </>}
+                            {modePackIds.map(packName).join(', ')}
+                            {!contextAwareEnabled && (
+                              <span className="block text-amber-400/80 mt-0.5">
+                                App-Aware Context is off, so Auto can't see which app you're in and uses the general packs.
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          currentVocabMode?.description
+                        )}
+                      </div>
+
+                      {vocabPreview && vocabPreview.pack_ids.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-ui text-[10px] uppercase tracking-wider text-zinc-500 mr-1">Active now</span>
+                          {vocabPreview.pack_ids.map((id) => (
+                            <span key={id} className="font-ui text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
+                              {packName(id)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {vocabPreview && (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setShowWhisperPrompt(!showWhisperPrompt)}
+                            className="font-ui text-[11px] text-zinc-500 hover:text-white transition cursor-pointer"
+                          >
+                            {showWhisperPrompt ? 'Hide' : 'Show'} what Whisper hears as hints
+                          </button>
+                          {showWhisperPrompt && (
+                            <p className="mt-1.5 font-code text-[10px] text-zinc-400 bg-black/30 rounded-lg p-2 leading-relaxed select-text">
+                              {vocabPreview.whisper_prompt}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 3. Vocabulary Packs */}
+                  {vocabCatalog && (
+                    <div className="apple-grouped-card rounded-2xl overflow-hidden flex flex-col border border-white/[0.06]">
+                      <div className="px-4 py-2.5 flex items-center justify-between border-b border-white/[0.05] bg-black/20">
+                        <span className="font-ui text-xs font-medium text-zinc-300">Packs</span>
+                        <span className="font-ui text-[10px] text-zinc-500">"Always on" adds a pack to every mode</span>
+                      </div>
+                      <div className="flex flex-col divide-y divide-white/[0.04]">
+                        {vocabCatalog.packs.map((pack) => {
+                          const inMode = modePackIds.includes(pack.id);
+                          const alwaysOn = vocabSettings.extra_packs.includes(pack.id);
+                          const expanded = expandedPackId === pack.id;
+                          return (
+                            <div key={pack.id} className="px-4 py-2.5 flex flex-col gap-2">
+                              <div className="flex items-center justify-between gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedPackId(expanded ? null : pack.id)}
+                                  className="flex flex-col items-start text-left cursor-pointer min-w-0"
+                                >
+                                  <span className="flex items-center gap-2">
+                                    <span className="font-ui text-xs font-semibold text-white">{pack.name}</span>
+                                    <span className="font-code text-[10px] text-zinc-500">{pack.entries.length} words {expanded ? '▴' : '▾'}</span>
+                                    {inMode && (
+                                      <span className="font-ui text-[10px] text-emerald-300 bg-emerald-500/10 px-1.5 py-0.5 rounded">in mode</span>
+                                    )}
+                                  </span>
+                                  <span className="font-ui text-[11px] text-zinc-400 truncate">{pack.description}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleExtraPack(pack)}
+                                  className={`shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-ui font-medium transition cursor-pointer border ${
+                                    alwaysOn
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                      : 'text-zinc-400 border-white/[0.08] hover:text-white'
+                                  }`}
+                                >
+                                  {alwaysOn ? 'Always on ✓' : 'Always on'}
+                                </button>
+                              </div>
+                              {expanded && (
+                                <div className="flex flex-wrap gap-1">
+                                  {pack.entries.map((e) => (
+                                    <span
+                                      key={e.word}
+                                      title={e.sounds_like ? `Fixes: ${e.sounds_like}` : e.prompt_only ? 'Hint only, never auto-replaced' : undefined}
+                                      className="font-code text-[10px] text-zinc-300 bg-white/[0.05] px-1.5 py-0.5 rounded"
+                                    >
+                                      {e.word}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 4. Minimal Inline Add Bar */}
                   <form onSubmit={handleAddWordSubmit} className="apple-grouped-card rounded-2xl p-2.5 flex items-center gap-2">
                     <input
                       type="text"
@@ -1000,12 +1281,12 @@ export default function Dashboard() {
                     </button>
                   </form>
 
-                  {/* 3. Apple Settings-Style Grouped Dictionary List */}
+                  {/* 5. Apple Settings-Style Grouped Dictionary List */}
                   <div className="apple-grouped-card rounded-2xl overflow-hidden flex flex-col border border-white/[0.06]">
                     {/* Search & Counter Header */}
                     <div className="px-4 py-2.5 flex items-center justify-between border-b border-white/[0.05] bg-black/20">
                       <div className="flex items-center gap-2">
-                        <span className="font-ui text-xs font-medium text-zinc-300">Registered Words</span>
+                        <span className="font-ui text-xs font-medium text-zinc-300">My Words</span>
                         <span className="font-code text-[10px] text-zinc-400 bg-white/[0.06] px-2 py-0.5 rounded-full">
                           {filteredVocabulary.length}
                         </span>
@@ -1077,13 +1358,6 @@ export default function Dashboard() {
                     {/* Footer Actions */}
                     <div className="px-4 py-2 flex items-center justify-between border-t border-white/[0.04] bg-black/10 text-xs">
                       <div className="flex items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={handleImportDevPreset}
-                          className="font-ui text-zinc-400 hover:text-white transition cursor-pointer text-[11px]"
-                        >
-                          + Tech & Dev Pack
-                        </button>
                         <button
                           type="button"
                           onClick={handleCopyAllWords}
@@ -1251,7 +1525,7 @@ export default function Dashboard() {
                 </motion.div>
               )}
 
-              {/* TAB 6: Prompt Engine */}
+              {/* TAB 6: Engine */}
               {activeTab === 'prompts' && (
                 <motion.div
                   key="prompts"

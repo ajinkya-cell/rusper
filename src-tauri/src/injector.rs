@@ -360,6 +360,19 @@ pub fn simulate_undo() -> Result<(), String> {
     Ok(())
 }
 
+/// True while the window we saved at hotkey-press time still has focus.
+pub fn target_still_foreground() -> bool {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let target = LAST_TARGET_HWND.load(Ordering::SeqCst);
+        target == 0 || GetForegroundWindow() == target
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
 pub fn copy_and_inject_text(text: &str) -> Result<(), String> {
     // 1. Copy to OS Clipboard
     let mut clipboard = Clipboard::new().map_err(|e| format!("Clipboard error: {}", e))?;

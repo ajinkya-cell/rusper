@@ -17,6 +17,7 @@ pub struct AppState {
     pub last_base_text: Arc<Mutex<Option<String>>>,
     pub is_smart_edit: Arc<AtomicBool>,
     pub is_capturing_selection: Arc<AtomicBool>,
+    pub streaming_enabled: Arc<AtomicBool>,
 }
 
 impl Default for AppState {
@@ -36,6 +37,7 @@ impl Default for AppState {
             last_base_text: Arc::new(Mutex::new(None)),
             is_smart_edit: Arc::new(AtomicBool::new(false)),
             is_capturing_selection: Arc::new(AtomicBool::new(false)),
+            streaming_enabled: Arc::new(AtomicBool::new(true)),
         }
     }
 }

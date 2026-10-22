@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -8,13 +8,26 @@ import { openExternalUrl } from './utils/opener';
 
 type HudMode = 'dictate' | 'smart_edit';
 
+type ViewState = 'recording' | 'processing' | 'writing' | 'injected' | 'moved' | 'review' | 'settings' | 'no_speech';
+
 interface UiStatePayload {
-  state?: 'recording' | 'processing' | 'injected' | 'review' | 'settings' | 'idle' | 'no_speech';
+  state?: ViewState | 'idle';
   mode?: HudMode;
+  session?: number;
   hasSelection?: boolean;
   selectionPreview?: string;
   error?: string;
 }
+
+// Order of phases within one session; a lower phase never replaces a higher one.
+const PHASE_RANK: Partial<Record<string, number>> = {
+  recording: 1,
+  processing: 2,
+  writing: 3,
+  injected: 4,
+  no_speech: 4,
+  moved: 4,
+};
 
 export default function App() {
   const isDashboard = window.location.hash.includes('dashboard');
@@ -22,7 +35,9 @@ export default function App() {
     return <Dashboard />;
   }
 
-  const [viewState, setViewState] = useState<'recording' | 'processing' | 'injected' | 'review' | 'settings' | 'no_speech'>('recording');
+  const [viewState, setViewState] = useState<ViewState>('recording');
+  const latestSessionRef = useRef(0);
+  const sessionPhaseRef = useRef(0);
   const [hudMode, setHudMode] = useState<HudMode>('dictate');
   const [resultText, setResultText] = useState('');
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -127,20 +142,37 @@ export default function App() {
         }
       } else if (event.payload && typeof event.payload === 'object') {
         const p = event.payload;
+
+        // Drop events from older sessions, and late events that would move this
+        // session backwards (e.g. "recording" arriving after "processing").
+        if (typeof p.session === 'number') {
+          if (p.session < latestSessionRef.current) return;
+          if (p.session > latestSessionRef.current) {
+            latestSessionRef.current = p.session;
+            sessionPhaseRef.current = 0;
+          }
+          const rank = p.state ? PHASE_RANK[p.state] : undefined;
+          if (rank !== undefined) {
+            if (rank < sessionPhaseRef.current) return;
+            sessionPhaseRef.current = rank;
+          }
+        }
+
         if (p.mode) {
           setHudMode(p.mode);
         }
         if (p.state === 'recording') {
           setViewState('recording');
           setResultText('');
-        } else if (p.state === 'processing') {
-          setViewState('processing');
-        } else if (p.state === 'injected') {
-          setViewState('injected');
-        } else if (p.state === 'settings') {
-          setViewState('settings');
-        } else if (p.state === 'no_speech') {
-          setViewState('no_speech');
+        } else if (
+          p.state === 'processing' ||
+          p.state === 'writing' ||
+          p.state === 'injected' ||
+          p.state === 'moved' ||
+          p.state === 'settings' ||
+          p.state === 'no_speech'
+        ) {
+          setViewState(p.state);
         }
       }
 
@@ -454,6 +486,45 @@ export default function App() {
               <span className="font-ui font-medium text-white tracking-wide text-xs truncate">
                 {hudMode === 'smart_edit' ? 'Smart Editing...' : 'Transcribing...'}
               </span>
+            </motion.div>
+          )}
+
+          {/* State: Writing (streamed text is landing in the target app) */}
+          {viewState === 'writing' && (
+            <motion.div
+              key="writing"
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              transition={{ duration: 0.1, ease: 'easeOut' }}
+              className={`flex items-center justify-center gap-2.5 overflow-hidden ${
+                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-xl px-4 my-auto'
+              }`}
+            >
+              {/* Same spinner as "Transcribing...": the loader stays up until the last text lands */}
+              <div className="relative w-4 h-4 flex items-center justify-center shrink-0">
+                <div className="absolute inset-0 border-2 border-white/20 border-t-emerald-400 rounded-full animate-spin" />
+              </div>
+              <span className="font-ui font-medium text-white tracking-wide text-xs truncate">
+                {hudMode === 'smart_edit' ? 'Smart Editing...' : 'Writing...'}
+              </span>
+            </motion.div>
+          )}
+
+          {/* State: Moved Away (user switched windows mid-stream) */}
+          {viewState === 'moved' && (
+            <motion.div
+              key="moved"
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              transition={{ duration: 0.12, ease: 'easeOut' }}
+              title="You switched windows, so the rest of the text was copied to your clipboard"
+              className={`flex items-center justify-center gap-1.5 overflow-hidden text-amber-300 font-ui text-[11px] font-medium select-none ${
+                isPushToTalk ? 'flex-1 h-full rounded-full px-2' : 'h-14 rounded-xl px-4 my-auto'
+              }`}
+            >
+              <span className="truncate">Rest copied</span>
             </motion.div>
           )}
 

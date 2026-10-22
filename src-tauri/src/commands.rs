@@ -381,29 +381,23 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
 
 pub fn get_saved_system_prompt_str() -> String {
     let config_file = get_config_dir().join("flow_dictate_system_prompt.txt");
-    if let Ok(content) = std::fs::read_to_string(&config_file) {
-        let trimmed = content.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
     let legacy_file = std::env::temp_dir().join("flow_dictate_system_prompt.txt");
-    if let Ok(content) = std::fs::read_to_string(&legacy_file) {
-        let trimmed = content.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
+
+    for file in [&config_file, &legacy_file] {
+        if let Ok(content) = std::fs::read_to_string(file) {
+            let trimmed = content.trim();
+            if !trimmed.is_empty() {
+                // An untouched old "Smart" prompt condensed too much: upgrade it once.
+                if let Some(upgraded) = crate::prompts::migrate_legacy_prompt(trimmed) {
+                    save_system_prompt_str(upgraded);
+                    return upgraded.to_string();
+                }
+                return trimmed.to_string();
+            }
         }
     }
-    "You are an intelligent voice dictation cleaning engine. Your mission is to convert raw, rambling, stream-of-consciousness spoken voice into crisp, clear, publication-ready text.\n\n\
-    CORE PROCESSING DIRECTIVES:\n\
-    1. STRIP EMOTIONAL VENTING & META-COMMENTARY: Remove all emotional venting, complaints, frustration, conversational throat-clearing, and meta-talk (e.g., 'Ugh I hate this bug', 'Why is this so hard', 'Let me see', 'How do I say this'). Keep only the actual core message, thought, or instruction.\n\
-    2. RESOLVE SELF-CORRECTIONS & ABANDONED THOUGHTS: If the speaker backtracks, changes their mind, corrects dates/times/names/plans, or replaces a thought mid-sentence (e.g., 'Let\\'s do Tuesday... wait no, Wednesday afternoon'), ONLY output the final chosen thought ('Let\\'s do Wednesday afternoon.'). Erase the discarded first attempt.\n\
-    3. REMOVE FILLER WORDS & HESITATIONS: Completely eliminate 'um', 'uh', 'like', 'you know', 'I mean', 'basically', 'so yeah', and stuttered/repeated words ('the the', 'we need to we need to').\n\
-    4. PERFECT PUNCTUATION & CAPITALIZATION: Structure into clear sentences, paragraphs, or lists where natural. Capitalize correctly.\n\
-    5. PRESERVE ACCURACY & INTENT: Never invent facts or change the speaker\\'s true meaning.\n\
-    6. BRAND & VOCABULARY SPELLING: Always spell the app name as 'Rusper' (never 'Raspur', 'Raspar', 'Rosper', 'Rasper', 'Russper', or 'Rustper').\n\n\
-    OUTPUT CONSTRAINT:\n\
-    Output ONLY the final cleaned text. Do NOT include greetings, conversational replies, explanations, markdown quotes, or thinking blocks.".to_string()
+
+    crate::prompts::SMART_PROMPT.to_string()
 }
 
 pub fn save_system_prompt_str(prompt: &str) {
@@ -563,15 +557,17 @@ pub fn is_meaningful_speech(text: &str) -> bool {
         "no text provided",
         "there is no audio",
         "input is empty",
-        "thank you",
         "thank you for watching",
         "subtitles by",
         "amara.org",
-        "bye",
-        "you",
-        "so",
-        "the end",
     ];
+
+    // Real phrases Whisper also invents from silence. Only discard them when the
+    // mic heard no voice; otherwise the user really said "Thank you." / "Bye."
+    let silence_phrases = ["thank you", "thanks", "bye", "you", "so", "the end"];
+    if silence_phrases.contains(&lower_clean) && !crate::audio::last_recording_had_voice() {
+        return false;
+    }
 
     for h in hallucinations {
         if lower_clean == h || lower_clean.starts_with("subtitles by") || lower_clean.contains("amara.org") || lower_clean.contains("no text to refine") || lower_clean.contains("input is empty") {
@@ -582,10 +578,19 @@ pub fn is_meaningful_speech(text: &str) -> bool {
     true
 }
 
-#[tauri::command]
-pub async fn stop_recording_and_process(
-    state: State<'_, AppState>,
-) -> Result<String, String> {
+/// Everything a finished recording needs for processing, gathered once.
+pub struct SessionInputs {
+    pub audio_path: PathBuf,
+    pub api_key: String,
+    pub sys_prompt: String,
+    pub context_info: Option<AppContextInfo>,
+    /// Text the user had highlighted at press time (Smart Edit), if any.
+    pub selection: Option<String>,
+    pub clipboard_snapshot: Option<String>,
+}
+
+/// Stops the recorder and collects the key, prompt, context and Smart Edit selection.
+pub async fn finish_recording(state: &AppState) -> Result<SessionInputs, String> {
     if !state.is_recording.load(Ordering::SeqCst) {
         return Err("Not currently recording".to_string());
     }
@@ -625,48 +630,73 @@ pub async fn stop_recording_and_process(
         sel_attempts += 1;
     }
 
-    let active_selection = state.active_selected_text.lock().ok().and_then(|mut g| g.take());
+    let selection = state.active_selected_text.lock().ok().and_then(|mut g| g.take());
     let clipboard_snapshot = state.smart_edit_clipboard_snapshot.lock().ok().and_then(|mut g| g.take());
 
-    let final_transcript = if let Some(ref base_text) = active_selection {
-        // Smart Edit Mode: User highlighted text and spoke a transform directive
-        if let Ok(mut last_base) = state.last_base_text.lock() {
-            *last_base = Some(base_text.clone());
-        }
-        state.is_smart_edit.store(true, Ordering::SeqCst);
+    Ok(SessionInputs { audio_path, api_key, sys_prompt, context_info, selection, clipboard_snapshot })
+}
 
-        let raw_instruction = transcribe_audio(audio_path, &api_key, None, context_info.as_ref())
-            .await
-            .map_err(|e| format!("Instruction transcription failed: {:#}", e))?;
+/// Smart Edit: transcribe the spoken instruction and apply it to the selection.
+pub async fn run_smart_edit(state: &AppState, inputs: SessionInputs, base_text: &str) -> Result<String, String> {
+    if let Ok(mut last_base) = state.last_base_text.lock() {
+        *last_base = Some(base_text.to_string());
+    }
+    state.is_smart_edit.store(true, Ordering::SeqCst);
 
-        if is_meaningful_speech(&raw_instruction) {
-            let transformed = crate::groq::refine_selection_edit(
-                base_text,
-                &raw_instruction,
-                &api_key,
-                context_info.as_ref(),
-            )
-            .await
-            .map_err(|e| format!("Smart Edit transformation failed: {:#}", e))?;
+    let raw_instruction = transcribe_audio(inputs.audio_path, &inputs.api_key, None, inputs.context_info.as_ref())
+        .await
+        .map_err(|e| format!("Instruction transcription failed: {:#}", e))?;
 
-            if is_meaningful_speech(&transformed) {
-                transformed
-            } else {
-                crate::smart_edit::restore_clipboard(clipboard_snapshot);
-                base_text.clone()
-            }
+    if is_meaningful_speech(&raw_instruction) {
+        let transformed = crate::groq::refine_selection_edit(
+            base_text,
+            &raw_instruction,
+            &inputs.api_key,
+            inputs.context_info.as_ref(),
+        )
+        .await
+        .map_err(|e| format!("Smart Edit transformation failed: {:#}", e))?;
+
+        if is_meaningful_speech(&transformed) {
+            Ok(transformed)
         } else {
-            crate::smart_edit::restore_clipboard(clipboard_snapshot);
-            "(No audio detected)".to_string()
+            crate::smart_edit::restore_clipboard(inputs.clipboard_snapshot);
+            Ok(base_text.to_string())
         }
     } else {
-        // Normal Dictation Mode
-        state.is_smart_edit.store(false, Ordering::SeqCst);
-        if let Ok(mut last_base) = state.last_base_text.lock() {
-            *last_base = None;
-        }
+        crate::smart_edit::restore_clipboard(inputs.clipboard_snapshot);
+        Ok("(No audio detected)".to_string())
+    }
+}
 
-        let raw_transcript = transcribe_audio(audio_path, &api_key, Some(&sys_prompt), context_info.as_ref())
+/// Clears Smart Edit bookkeeping before a normal dictation.
+pub fn begin_plain_dictation(state: &AppState) {
+    state.is_smart_edit.store(false, Ordering::SeqCst);
+    if let Ok(mut last_base) = state.last_base_text.lock() {
+        *last_base = None;
+    }
+}
+
+pub fn remember_transcription(state: &AppState, text: &str) {
+    if let Ok(mut last) = state.last_transcription.lock() {
+        *last = text.to_string();
+    }
+}
+
+#[tauri::command]
+pub async fn stop_recording_and_process(
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let mut inputs = finish_recording(&state).await?;
+
+    let final_transcript = if let Some(base_text) = inputs.selection.take() {
+        // Smart Edit Mode: User highlighted text and spoke a transform directive
+        run_smart_edit(&state, inputs, &base_text).await?
+    } else {
+        // Normal Dictation Mode
+        begin_plain_dictation(&state);
+
+        let raw_transcript = transcribe_audio(inputs.audio_path, &inputs.api_key, Some(&inputs.sys_prompt), inputs.context_info.as_ref())
             .await
             .map_err(|e| format!("Transcription failed: {:#}", e))?;
 
@@ -677,11 +707,29 @@ pub async fn stop_recording_and_process(
         }
     };
 
-    if let Ok(mut last) = state.last_transcription.lock() {
-        *last = final_transcript.clone();
-    }
-
+    remember_transcription(&state, &final_transcript);
     Ok(final_transcript)
+}
+
+pub fn get_saved_streaming_enabled() -> bool {
+    let config_file = get_config_dir().join("flow_dictate_streaming.txt");
+    match std::fs::read_to_string(&config_file) {
+        Ok(content) => content.trim() != "false",
+        Err(_) => true,
+    }
+}
+
+#[tauri::command]
+pub async fn get_streaming_enabled(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.streaming_enabled.load(Ordering::SeqCst))
+}
+
+#[tauri::command]
+pub async fn set_streaming_enabled(enabled: bool, state: State<'_, AppState>) -> Result<(), String> {
+    state.streaming_enabled.store(enabled, Ordering::SeqCst);
+    let config_file = get_config_dir().join("flow_dictate_streaming.txt");
+    std::fs::write(&config_file, if enabled { "true" } else { "false" })
+        .map_err(|e| format!("Failed to save streaming setting: {}", e))
 }
 
 
@@ -853,7 +901,11 @@ pub async fn test_prompt_expansion(
 }
 
 use crate::context::{get_active_app_context, AppContextInfo};
-use crate::vocabulary::{get_saved_vocabulary, save_vocabulary_to_disk, VocabularyEntry};
+use crate::vocabulary::{
+    active_pack_ids, get_saved_vocabulary, get_vocab_settings, packs, resolve_active_vocabulary,
+    save_vocab_settings, save_vocabulary_to_disk, whisper_prompt, AutoRule, VocabMode, VocabPack,
+    VocabSettings, VocabularyEntry, AUTO_RULES, MODES,
+};
 
 #[tauri::command]
 pub async fn get_custom_vocabulary() -> Result<Vec<VocabularyEntry>, String> {
@@ -880,64 +932,45 @@ pub async fn delete_vocabulary_entry(id: String) -> Result<(), String> {
     save_vocabulary_to_disk(&entries)
 }
 
+#[derive(serde::Serialize)]
+pub struct VocabularyCatalog {
+    packs: &'static [VocabPack],
+    modes: &'static [VocabMode],
+    auto_rules: &'static [AutoRule],
+}
+
 #[tauri::command]
-pub async fn import_vocabulary_preset(preset_id: String) -> Result<Vec<VocabularyEntry>, String> {
-    let mut entries = get_saved_vocabulary();
-    let new_items: Vec<(&str, &str, Option<&str>)> = match preset_id.as_str() {
-        "dev" => vec![
-            ("TypeScript", "Tech", Some("type script")),
-            ("React", "Tech", None),
-            ("TailwindCSS", "Tech", Some("tailwind")),
-            ("FastAPI", "Tech", Some("fast api")),
-            ("PostgreSQL", "Tech", Some("postgres, post gres")),
-            ("GraphQL", "Tech", Some("graph ql")),
-            ("Docker", "DevOps", None),
-            ("OAuth2", "Tech", Some("o auth, oauth 2")),
-            ("Vitest", "Tech", Some("vi test")),
-            ("Rust", "Tech", None),
-            ("Next.js", "Tech", Some("next js")),
-            ("Redis", "Tech", None),
-        ],
-        "devops" => vec![
-            ("Kubernetes", "DevOps", Some("k8s, kube")),
-            ("kubectl", "DevOps", Some("kube ctl, kube control, kube cuddle")),
-            ("Terraform", "DevOps", None),
-            ("Helm", "DevOps", None),
-            ("Prometheus", "DevOps", None),
-            ("Grafana", "DevOps", None),
-            ("AWS", "Cloud", None),
-            ("Azure", "Cloud", None),
-            ("GCP", "Cloud", None),
-            ("CI/CD", "DevOps", Some("ci cd")),
-            ("GitHub Actions", "DevOps", None),
-        ],
-        "exec" => vec![
-            ("OKR", "Business", Some("okrs, o k r")),
-            ("KPI", "Business", Some("kpis, k p i")),
-            ("ARR", "Finance", Some("a r r")),
-            ("MRR", "Finance", Some("m r r")),
-            ("ROI", "Finance", Some("r o i")),
-            ("SLA", "Business", Some("s l a")),
-            ("Stakeholder", "Business", None),
-            ("Deliverables", "Business", None),
-        ],
-        _ => vec![],
-    };
+pub async fn get_vocabulary_catalog() -> Result<VocabularyCatalog, String> {
+    Ok(VocabularyCatalog { packs: packs(), modes: MODES, auto_rules: AUTO_RULES })
+}
 
-    for (word, cat, sounds) in new_items {
-        if !entries.iter().any(|e| e.word.eq_ignore_ascii_case(word)) {
-            entries.push(VocabularyEntry {
-                id: format!("preset_{}", word.to_lowercase().replace('.', "_").replace('/', "_")),
-                word: word.to_string(),
-                category: Some(cat.to_string()),
-                sounds_like: sounds.map(|s| s.to_string()),
-                enabled: true,
-            });
-        }
-    }
+#[tauri::command]
+pub async fn get_vocabulary_settings() -> Result<VocabSettings, String> {
+    Ok(get_vocab_settings())
+}
 
-    save_vocabulary_to_disk(&entries)?;
-    Ok(entries)
+#[tauri::command]
+pub async fn set_vocabulary_settings(settings: VocabSettings) -> Result<(), String> {
+    save_vocab_settings(&settings)
+}
+
+#[derive(serde::Serialize)]
+pub struct VocabularyPreview {
+    pack_ids: Vec<String>,
+    term_count: usize,
+    whisper_prompt: String,
+}
+
+/// What a dictation into an app of `category` would use right now.
+#[tauri::command]
+pub async fn preview_active_vocabulary(category: Option<String>) -> Result<VocabularyPreview, String> {
+    let category = category.as_deref();
+    let entries = resolve_active_vocabulary(category);
+    Ok(VocabularyPreview {
+        pack_ids: active_pack_ids(&get_vocab_settings(), category),
+        term_count: entries.len(),
+        whisper_prompt: whisper_prompt(&entries),
+    })
 }
 
 #[tauri::command]
