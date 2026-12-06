@@ -247,7 +247,7 @@ pub async fn stream_dictation(
     app: &AppHandle,
     session_id: u64,
     raw_text: &str,
-    api_key: &str,
+    keys: &crate::keys::ApiKeys,
     system_prompt: &str,
     app_context: Option<&crate::context::AppContextInfo>,
 ) -> Result<StreamResult, String> {
@@ -265,11 +265,11 @@ pub async fn stream_dictation(
         })
     });
 
-    let api_key_owned = api_key.to_string();
+    let keys_owned = keys.clone();
     let llm = async move {
         // delta_tx is dropped when this future completes, which ends the segmenter.
         let tx = delta_tx;
-        crate::groq::stream_llm_with_fallback(&system, &user, &api_key_owned, &tx).await
+        crate::groq::stream_llm_with_fallback(&system, &user, &keys_owned, &tx).await
     };
 
     let segmenter = async move {

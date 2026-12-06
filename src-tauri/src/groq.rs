@@ -10,6 +10,8 @@ use tokio::fs::File;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::codec::{BytesCodec, FramedRead};
 
+use crate::keys::ApiKeys;
+
 const CHAT_COMPLETIONS_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
 
 /// Streaming only: max wait for a model to respond before falling through to the next one.
@@ -20,8 +22,8 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 
 static HTTP_CLIENT: OnceLock<Client> = OnceLock::new();
 
-/// One pooled client for every Groq call, so dictations reuse warm TLS connections.
-fn http_client() -> &'static Client {
+/// One pooled client for every Groq and Gemini call, so dictations reuse warm TLS connections.
+pub fn http_client() -> &'static Client {
     HTTP_CLIENT.get_or_init(|| {
         Client::builder()
             .connect_timeout(Duration::from_secs(3))
@@ -277,22 +279,40 @@ async fn request_full_completion(
     Ok(sanitize_refined_text(&first_choice.message.content))
 }
 
+/// Gemini Flash-Lite first (if a Google key is set), then the Groq chain.
 pub async fn call_llm_with_fallback(
     system_prompt: &str,
     user_payload: &str,
-    api_key: &str,
+    keys: &ApiKeys,
     vocab_category: Option<&str>,
 ) -> Result<String, String> {
     let mut refined_text: Option<String> = None;
 
-    for model_name in FALLBACK_MODELS {
-        match request_full_completion(model_name, system_prompt, user_payload, api_key).await {
-            Ok(candidate) if !candidate.is_empty() => {
-                refined_text = Some(candidate);
-                break;
+    if let Some(google_key) = keys.google.as_deref() {
+        for model_name in crate::gemini::TEXT_MODELS {
+            match crate::gemini::generate_text(model_name, system_prompt, user_payload, google_key).await {
+                Ok(candidate) => {
+                    let candidate = sanitize_refined_text(&candidate);
+                    if !candidate.is_empty() {
+                        refined_text = Some(candidate);
+                        break;
+                    }
+                }
+                Err(err) => eprintln!("Gemini model '{}' {}", model_name, err),
             }
-            Ok(_) => {}
-            Err(err) => eprintln!("Groq LLM model '{}' {}", model_name, err),
+        }
+    }
+
+    if let (None, Some(groq_key)) = (&refined_text, keys.groq.as_deref()) {
+        for model_name in FALLBACK_MODELS {
+            match request_full_completion(model_name, system_prompt, user_payload, groq_key).await {
+                Ok(candidate) if !candidate.is_empty() => {
+                    refined_text = Some(candidate);
+                    break;
+                }
+                Ok(_) => {}
+                Err(err) => eprintln!("Groq LLM model '{}' {}", model_name, err),
+            }
         }
     }
 
@@ -300,14 +320,14 @@ pub async fn call_llm_with_fallback(
         let normalized = normalize_app_spelling(&final_text);
         Ok(crate::vocabulary::apply_vocabulary_replacements(&normalized, vocab_category))
     } else {
-        Err("All Groq fallback models failed to refine text".to_string())
+        Err("All Gemini and Groq models failed to refine text".to_string())
     }
 }
 
 pub async fn refine_selection_edit(
     selected_text: &str,
     instruction: &str,
-    api_key: &str,
+    keys: &ApiKeys,
     app_context: Option<&crate::context::AppContextInfo>,
 ) -> Result<String, String> {
     let vocab_category = app_context.map(|c| c.app_category.as_str());
@@ -343,7 +363,7 @@ pub async fn refine_selection_edit(
         instruction.trim()
     );
 
-    call_llm_with_fallback(&system_instruction, &user_payload, api_key, vocab_category).await
+    call_llm_with_fallback(&system_instruction, &user_payload, keys, vocab_category).await
 }
 
 /// Builds the (system, user) messages for dictation cleanup. Shared by the
@@ -400,7 +420,7 @@ pub fn build_dictation_messages(
 
 pub async fn refine_text_with_llm(
     raw_text: &str,
-    api_key: &str,
+    keys: &ApiKeys,
     system_prompt: &str,
     app_context: Option<&crate::context::AppContextInfo>,
 ) -> Result<String> {
@@ -412,7 +432,7 @@ pub async fn refine_text_with_llm(
 
     let (meta_system_instruction, user_content) = build_dictation_messages(raw_text, system_prompt, app_context);
 
-    match call_llm_with_fallback(&meta_system_instruction, &user_content, api_key, vocab_category).await {
+    match call_llm_with_fallback(&meta_system_instruction, &user_content, keys, vocab_category).await {
         Ok(res) => Ok(res),
         Err(_) => {
             let normalized = normalize_app_spelling(raw_text.trim());
@@ -496,7 +516,32 @@ impl SseParser {
 /// switching models would duplicate what was already typed. Deltas are raw:
 /// cleanup (quotes, spelling, vocabulary) is the receiver's job.
 /// Returns the full raw text and the model that produced it.
+/// Streams the cleanup: Gemini Flash-Lite first, then the Groq chain. Falls
+/// through to the next model only while no text has been forwarded.
 pub async fn stream_llm_with_fallback(
+    system_prompt: &str,
+    user_payload: &str,
+    keys: &ApiKeys,
+    tx: &UnboundedSender<String>,
+) -> Result<(String, &'static str), String> {
+    if let Some(google_key) = keys.google.as_deref() {
+        for &model_name in crate::gemini::TEXT_MODELS {
+            match crate::gemini::stream_text(model_name, system_prompt, user_payload, google_key, tx).await {
+                Ok(full) => return Ok((full, model_name)),
+                Err(err) => {
+                    eprintln!("Gemini stream model '{}' failed: {}", model_name, err);
+                    crate::latency_mark(&format!("{} unavailable, trying next model", model_name));
+                }
+            }
+        }
+    }
+    match keys.groq.as_deref() {
+        Some(groq_key) => stream_groq_with_fallback(system_prompt, user_payload, groq_key, tx).await,
+        None => Err("All Gemini models failed to stream text and no Groq key is set".to_string()),
+    }
+}
+
+async fn stream_groq_with_fallback(
     system_prompt: &str,
     user_payload: &str,
     api_key: &str,
@@ -596,11 +641,60 @@ pub async fn stream_llm_with_fallback(
     Err("All Groq fallback models failed to stream text".to_string())
 }
 
+/// Speech to text, then (if `system_prompt` is set) the cleanup pass.
+/// Order: the Gemini live transcript captured while the user spoke, then
+/// Gemini 3.5 Transcribe on the WAV, then Groq Whisper.
 pub async fn transcribe_audio(
     file_path: PathBuf,
-    api_key: &str,
+    keys: &ApiKeys,
     system_prompt: Option<&str>,
     app_context: Option<&crate::context::AppContextInfo>,
+) -> Result<String> {
+    let vocab_category = app_context.map(|c| c.app_category.as_str());
+    let had_voice = crate::audio::last_recording_had_voice();
+    let mut transcript: Option<String> = None;
+
+    if let Some(google_key) = keys.google.as_deref() {
+        match crate::gemini::take_live_result(crate::gemini::LIVE_RESULT_TIMEOUT).await {
+            // An empty live result while the mic clearly heard a voice is suspicious: retry on the WAV.
+            Some(live) if !(live.trim().is_empty() && had_voice) => transcript = Some(live),
+            _ => {
+                let vocab = if had_voice { crate::gemini::vocabulary_terms(vocab_category) } else { Vec::new() };
+                match crate::gemini::transcribe_file(&file_path, google_key, &vocab).await {
+                    Ok(text) => {
+                        crate::latency_mark("gemini transcribe (WAV upload) done");
+                        transcript = Some(text);
+                    }
+                    Err(err) => eprintln!("Gemini transcription failed: {}", err),
+                }
+            }
+        }
+    }
+
+    let raw_text = match transcript {
+        Some(text) => normalize_app_spelling(text.trim()),
+        None => match keys.groq.as_deref() {
+            Some(groq_key) => transcribe_with_whisper(&file_path, groq_key, vocab_category, had_voice).await?,
+            None => anyhow::bail!("Speech-to-text failed and no Groq fallback key is set"),
+        },
+    };
+
+    // If an in-depth system prompt is active, run the LLM cleanup pass.
+    if let Some(prompt) = system_prompt {
+        if !prompt.trim().is_empty() && !raw_text.is_empty() {
+            return refine_text_with_llm(&raw_text, keys, prompt, app_context).await;
+        }
+    }
+
+    Ok(crate::vocabulary::apply_vocabulary_replacements(&raw_text, vocab_category))
+}
+
+/// Groq Whisper fallback. Returns the brand-normalized raw transcript.
+async fn transcribe_with_whisper(
+    file_path: &PathBuf,
+    api_key: &str,
+    vocab_category: Option<&str>,
+    had_voice: bool,
 ) -> Result<String> {
     let client = http_client();
     let file = File::open(&file_path)
@@ -612,10 +706,8 @@ pub async fn transcribe_audio(
         .file_name("recording.wav")
         .mime_str("audio/wav")?;
 
-    let vocab_category = app_context.map(|c| c.app_category.as_str());
     // With no voice in the recording, a vocabulary prompt is all Whisper has to
     // go on and it echoes it back. Without one, silence comes back as ".".
-    let had_voice = crate::audio::last_recording_had_voice();
 
     let mut form = Form::new()
         .part("file", file_part)
@@ -650,16 +742,7 @@ pub async fn transcribe_audio(
         return Ok(String::new());
     }
 
-    let raw_text = normalize_app_spelling(result.text.trim());
-
-    // If an in-depth system prompt is active, run ultra-fast LLM post-processing for self-correction & context adaptation
-    if let Some(prompt) = system_prompt {
-        if !prompt.trim().is_empty() && !raw_text.is_empty() {
-            return refine_text_with_llm(&raw_text, api_key, prompt, app_context).await;
-        }
-    }
-
-    Ok(crate::vocabulary::apply_vocabulary_replacements(&raw_text, vocab_category))
+    Ok(normalize_app_spelling(result.text.trim()))
 }
 
 #[cfg(test)]

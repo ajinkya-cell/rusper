@@ -7,6 +7,8 @@ pub struct AppState {
     pub current_audio_path: Arc<Mutex<Option<String>>>,
     pub last_transcription: Arc<Mutex<String>>,
     pub custom_api_key: Arc<Mutex<Option<String>>>,
+    /// Google AI Studio key (primary engine). `custom_api_key` is the Groq fallback.
+    pub google_api_key: Arc<Mutex<Option<String>>>,
     pub dictation_mode: Arc<Mutex<String>>,
     pub system_prompt: Arc<Mutex<String>>,
     pub selected_audio_device: Arc<Mutex<Option<String>>>,
@@ -27,6 +29,7 @@ impl Default for AppState {
             current_audio_path: Arc::new(Mutex::new(None)),
             last_transcription: Arc::new(Mutex::new(String::new())),
             custom_api_key: Arc::new(Mutex::new(None)),
+            google_api_key: Arc::new(Mutex::new(None)),
             dictation_mode: Arc::new(Mutex::new("interactive".to_string())),
             system_prompt: Arc::new(Mutex::new(String::new())),
             selected_audio_device: Arc::new(Mutex::new(None)),

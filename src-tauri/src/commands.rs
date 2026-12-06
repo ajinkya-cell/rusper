@@ -36,7 +36,7 @@ pub fn get_config_dir() -> PathBuf {
     p
 }
 
-fn sanitize_key(raw: &str) -> Option<String> {
+pub fn sanitize_key(raw: &str) -> Option<String> {
     let cleaned = raw
         .trim()
         .trim_matches('"')
@@ -101,6 +101,29 @@ pub async fn save_api_key(key: String, state: State<'_, AppState>) -> Result<(),
     save_api_key_to_disk(&trimmed)?;
     if let Ok(mut guard) = state.custom_api_key.lock() {
         *guard = Some(trimmed);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_google_api_key(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    Ok(crate::keys::ApiKeys::resolve(&state).google)
+}
+
+/// Saves the Google AI Studio key. An empty string removes it (Groq is then used alone).
+#[tauri::command]
+pub async fn save_google_api_key(key: String, state: State<'_, AppState>) -> Result<(), String> {
+    let trimmed = key.trim();
+    let cleaned = if trimmed.is_empty() {
+        None
+    } else {
+        Some(crate::keys::sanitize_google_key(trimmed).ok_or_else(|| {
+            "That doesn't look like a Google AI Studio key (it usually starts with 'AIza').".to_string()
+        })?)
+    };
+    crate::keys::save_google_key_to_disk(cleaned.as_deref())?;
+    if let Ok(mut guard) = state.google_api_key.lock() {
+        *guard = cleaned;
     }
     Ok(())
 }
@@ -362,6 +385,13 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
         memory.or_else(get_saved_device_str)
     };
 
+    // With a Google key, stream the audio to Gemini while the user speaks, so the
+    // transcript is (nearly) ready the moment recording stops. Opened before the
+    // recorder so the first syllable reaches it too.
+    if let Some(google_key) = crate::keys::ApiKeys::resolve(&state).google {
+        crate::gemini::begin_live_session(google_key, state.context_aware_enabled.load(Ordering::SeqCst));
+    }
+
     let (recorder, _) = match AudioRecorder::new(app_handle, dev_name) {
         Ok(r) => r,
         Err(e) => {
@@ -581,7 +611,7 @@ pub fn is_meaningful_speech(text: &str) -> bool {
 /// Everything a finished recording needs for processing, gathered once.
 pub struct SessionInputs {
     pub audio_path: PathBuf,
-    pub api_key: String,
+    pub api_key: crate::keys::ApiKeys,
     pub sys_prompt: String,
     pub context_info: Option<AppContextInfo>,
     /// Text the user had highlighted at press time (Smart Edit), if any.
@@ -602,14 +632,14 @@ pub async fn finish_recording(state: &AppState) -> Result<SessionInputs, String>
         .ok_or_else(|| "No active recorder found".to_string())?;
 
     let audio_path = recorder.stop();
+    // Tell Gemini the speech ended now, so it finalizes while we gather the rest.
+    crate::gemini::end_live_audio();
     state.is_recording.store(false, Ordering::SeqCst);
 
-    let api_key = {
-        let memory_key = state.custom_api_key.lock().ok().and_then(|g| g.clone()).and_then(|k| sanitize_key(&k));
-        memory_key.or_else(get_saved_api_key).ok_or_else(|| {
-            "Groq API key not found or invalid. Please check Settings to configure your API key.".to_string()
-        })?
-    };
+    let api_key = crate::keys::ApiKeys::resolve(&state);
+    if !api_key.any() {
+        return Err(crate::keys::ApiKeys::missing_error());
+    }
 
     let sys_prompt = {
         let memory = state.system_prompt.lock().ok().and_then(|g| if g.trim().is_empty() { None } else { Some(g.clone()) });
@@ -763,6 +793,7 @@ pub async fn accept_text(window: WebviewWindow, state: State<'_, AppState>) -> R
 
 #[tauri::command]
 pub async fn cancel_popover(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    crate::gemini::cancel_live_session();
     if state.is_recording.load(Ordering::SeqCst) {
         if let Ok(mut guard) = ACTIVE_RECORDER.lock() {
             if let Some(recorder) = guard.take() {
@@ -876,12 +907,10 @@ pub async fn test_prompt_expansion(
     prompt: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let api_key = {
-        let memory_key = state.custom_api_key.lock().ok().and_then(|g| g.clone()).and_then(|k| sanitize_key(&k));
-        memory_key.or_else(get_saved_api_key).ok_or_else(|| {
-            "Groq API key not found. Please save a valid API key in settings.".to_string()
-        })?
-    };
+    let api_key = crate::keys::ApiKeys::resolve(&state);
+    if !api_key.any() {
+        return Err(crate::keys::ApiKeys::missing_error());
+    }
 
     let sys_prompt = prompt.unwrap_or_else(|| {
         let memory = state.system_prompt.lock().ok().and_then(|g| if g.trim().is_empty() { None } else { Some(g.clone()) });
@@ -1022,12 +1051,10 @@ pub async fn test_smart_edit_transformation(
     state: State<'_, AppState>,
 ) -> Result<SmartEditTestResult, String> {
     let start_time = std::time::Instant::now();
-    let api_key = {
-        let memory_key = state.custom_api_key.lock().ok().and_then(|g| g.clone()).and_then(|k| sanitize_key(&k));
-        memory_key.or_else(get_saved_api_key).ok_or_else(|| {
-            "Groq API key not found. Please save a valid API key in settings.".to_string()
-        })?
-    };
+    let api_key = crate::keys::ApiKeys::resolve(&state);
+    if !api_key.any() {
+        return Err(crate::keys::ApiKeys::missing_error());
+    }
 
     let context_info = if state.context_aware_enabled.load(Ordering::SeqCst) {
         let saved_ctx = state.active_app_context.lock().ok().and_then(|g| g.clone());
@@ -1062,12 +1089,10 @@ pub async fn retransform_smart_edit(
     custom_instruction: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let api_key = {
-        let memory_key = state.custom_api_key.lock().ok().and_then(|g| g.clone()).and_then(|k| sanitize_key(&k));
-        memory_key.or_else(get_saved_api_key).ok_or_else(|| {
-            "Groq API key not found. Please configure API key in Settings.".to_string()
-        })?
-    };
+    let api_key = crate::keys::ApiKeys::resolve(&state);
+    if !api_key.any() {
+        return Err(crate::keys::ApiKeys::missing_error());
+    }
 
     let base_text = {
         let guard = state.last_base_text.lock().ok().and_then(|g| g.clone());
@@ -1114,12 +1139,10 @@ pub async fn run_single_verification_test(
     test_id: String,
     state: State<'_, AppState>,
 ) -> Result<VerificationTestResult, String> {
-    let api_key = {
-        let memory_key = state.custom_api_key.lock().ok().and_then(|g| g.clone()).and_then(|k| sanitize_key(&k));
-        memory_key.or_else(get_saved_api_key).ok_or_else(|| {
-            "Groq API key not found. Please save a valid API key in settings.".to_string()
-        })?
-    };
+    let api_key = crate::keys::ApiKeys::resolve(&state);
+    if !api_key.any() {
+        return Err(crate::keys::ApiKeys::missing_error());
+    }
 
     let start_time = std::time::Instant::now();
 

@@ -184,7 +184,23 @@ It rejects empty or punctuation-only text and exact matches (after trimming punc
 
 ---
 
-## 7. Groq integration (`groq.rs`)
+## 7. Speech and text engines
+
+### 7.0 Google Gemini: the main engine (`gemini.rs`, `keys.rs`), added 2026-12-06
+Google is tried first for every step and Groq is the fallback. Either key alone is enough; the Dashboard has one card per key, and the HUD's first-run field saves a `gsk_` key as Groq and anything else as Google.
+
+| Step | Order |
+|---|---|
+| Speech to text | (1) `gemini-3.5-transcribe-live` over the Live API WebSocket **while the user speaks**: `start_recording` opens the session before the recorder, `audio.rs::write_mono` taps the 16 kHz mono samples into it, `finish_recording` ends the turn (`activityEnd`), and `transcribe_audio` waits up to 3.5 s for the final text. (2) `gemini-3.5-transcribe` on the WAV (Interactions API, inline base64). (3) Groq Whisper. |
+| Cleanup, personas, Smart Edit | `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` (`generateContent` / `streamGenerateContent?alt=sse`, `thinkingLevel: "minimal"`, no temperature override) → the Groq chain below. |
+
+- Both transcribe calls use **smart mode** (fillers removed, self-corrections resolved) and send the active vocabulary (up to 100 terms) as `custom_vocabulary`. Because the smart transcript is usually already clean, the Smart persona's fast path (`prompts::is_already_clean`) skips the LLM most of the time.
+- Live session details: manual activity detection (push-to-talk), 100 ms PCM chunks, final text = last `serverContent.inputTranscription.text` (cumulative in SMART mode), done on `turnComplete` or `generationComplete`. Mics below 16 kHz skip live and use the WAV upload. The key goes in the WebSocket URL (`?key=`), as Google's docs show.
+- Google key: `%APPDATA%\Rusper\flow_dictate_google_key.txt` (no `%TEMP%` mirror), else `GEMINI_API_KEY` / `GOOGLE_API_KEY`. Commands: `get_google_api_key`, `save_google_api_key` (empty string removes it).
+- Free-tier AI Studio data may be used by Google to improve its products; the paid tier is not.
+- Live check: `cargo test --manifest-path src-tauri/Cargo.toml google_smoke -- --ignored --nocapture` (needs `GEMINI_API_KEY`; speaks a test sentence with Windows TTS and times every Google call).
+
+### 7.1 Groq: the fallback engine (`groq.rs`)
 
 ### Transcription
 - `POST https://api.groq.com/openai/v1/audio/transcriptions`, multipart, with the WAV streamed from disk (`FramedRead`).
@@ -307,7 +323,8 @@ All settings are plain text. **Every writer also mirrors to `%TEMP%\`** ("legacy
 
 | File | Content | Default |
 |---|---|---|
-| `flow_dictate_key.txt` | Groq key (must start `gsk_`) | — (then `%TEMP%` copy, then `GROQ_API_KEY` env/.env) |
+| `flow_dictate_google_key.txt` | Google AI Studio key (main engine). Not mirrored to `%TEMP%` | — (then `GEMINI_API_KEY` / `GOOGLE_API_KEY` env/.env) |
+| `flow_dictate_key.txt` | Groq key, fallback (must start `gsk_`) | — (then `%TEMP%` copy, then `GROQ_API_KEY` env/.env) |
 | `flow_dictate_hotkey.txt` | e.g. `ScrollLock`, `Ctrl + Shift + Space` | `ScrollLock` |
 | `flow_dictate_mode.txt` | `interactive` \| `push_to_talk` | `interactive` |
 | `flow_dictate_overlay_pos.txt` | anchor | `bottom-center` |

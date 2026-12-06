@@ -242,6 +242,11 @@ impl AudioRecorder {
             sample_format: hound::SampleFormat::Int,
         };
         let mut downsampler = MonoDownsampler::new(in_channels, in_rate, out_rate);
+        // Gemini Live takes 16 kHz PCM only; a mic below that rate uses the WAV upload instead.
+        let live = out_rate == WHISPER_SAMPLE_RATE;
+        if !live {
+            crate::gemini::cancel_live_session();
+        }
 
         let writer = WavWriter::create(&output_path, spec)
             .map_err(|e| format!("Failed to create WAV writer: {}", e))?;
@@ -264,7 +269,7 @@ impl AudioRecorder {
             SampleFormat::F32 => device.build_input_stream(
                 &stream_config,
                 move |data: &[f32], _| {
-                    write_mono(data.iter().copied(), &mut downsampler, &writer_clone);
+                    write_mono(data.iter().copied(), &mut downsampler, &writer_clone, live);
                     emit_volume(data, &app_handle, &buffer_clone);
                 },
                 err_fn,
@@ -274,7 +279,7 @@ impl AudioRecorder {
                 &stream_config,
                 move |data: &[i16], _| {
                     let f32_samples: Vec<f32> = data.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
-                    write_mono(f32_samples.iter().copied(), &mut downsampler, &writer_clone);
+                    write_mono(f32_samples.iter().copied(), &mut downsampler, &writer_clone, live);
                     emit_volume(&f32_samples, &app_handle, &buffer_clone);
                 },
                 err_fn,
@@ -284,7 +289,7 @@ impl AudioRecorder {
                 &stream_config,
                 move |data: &[u16], _| {
                     let f32_samples: Vec<f32> = data.iter().map(|&s| (s as f32 - u16::MAX as f32 / 2.0) / (u16::MAX as f32 / 2.0)).collect();
-                    write_mono(f32_samples.iter().copied(), &mut downsampler, &writer_clone);
+                    write_mono(f32_samples.iter().copied(), &mut downsampler, &writer_clone, live);
                     emit_volume(&f32_samples, &app_handle, &buffer_clone);
                 },
                 err_fn,
@@ -379,13 +384,23 @@ impl MonoDownsampler {
     }
 }
 
-fn write_mono(input: impl Iterator<Item = f32>, downsampler: &mut MonoDownsampler, writer: &SharedWriter) {
+/// Writes the 16 kHz mono samples to the WAV and, when `live`, also hands them
+/// to the Gemini live transcription session.
+fn write_mono(input: impl Iterator<Item = f32>, downsampler: &mut MonoDownsampler, writer: &SharedWriter, live: bool) {
+    let mut pcm: Vec<i16> = Vec::new();
     if let Ok(mut guard) = writer.lock() {
         if let Some(ref mut w) = *guard {
             downsampler.push(input, |sample| {
-                let _ = w.write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
+                let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                let _ = w.write_sample(value);
+                if live {
+                    pcm.push(value);
+                }
             });
         }
+    }
+    if live {
+        crate::gemini::push_live_audio(pcm);
     }
 }
 

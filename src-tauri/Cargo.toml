@@ -31,6 +31,8 @@ tokio-util = { version = "0.7", features = ["codec"] }
 futures-util = "0.3"
 dotenvy = "0.15"
 regex = "1.10"
+tokio-tungstenite = { version = "0.30.0", features = ["native-tls"] }
+base64 = "0.23.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [

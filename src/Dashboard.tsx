@@ -229,7 +229,8 @@ export default function Dashboard() {
   const [activeTab, setActiveTab] = useState<Tab>('api');
   const [apiKey, setApiKey] = useState('');
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
-  const [selectedModel, setSelectedModel] = useState('whisper-large-v3-turbo');
+  const [googleKey, setGoogleKey] = useState('');
+  const [googleSaveStatus, setGoogleSaveStatus] = useState<string | null>(null);
   const [systemPrompt, setSystemPrompt] = useState(PROMPT_PRESETS[0].prompt);
 
   const [selectedShortcut, setSelectedShortcut] = useState('ScrollLock');
@@ -274,6 +275,7 @@ export default function Dashboard() {
 
   useEffect(() => {
     invoke<string | null>('get_api_key').then((key) => { if (key) setApiKey(key); }).catch(() => {});
+    invoke<string | null>('get_google_api_key').then((key) => { if (key) setGoogleKey(key); }).catch(() => {});
     invoke<string>('get_saved_hotkey').then((hk) => { if (hk) setSelectedShortcut(hk); }).catch(() => {});
     invoke<string>('get_dictation_mode').then((m) => { if (m === 'push_to_talk' || m === 'interactive') setDictationModeState(m); }).catch(() => {});
     invoke<string>('get_system_prompt').then((prompt) => { if (prompt && prompt.trim()) setSystemPrompt(prompt); }).catch(() => {});
@@ -317,14 +319,14 @@ export default function Dashboard() {
     setSelectedDevice(deviceName);
     try {
       await invoke('set_selected_audio_device', { deviceName });
-      setHotkeySaveStatus(`Microphone set to "${deviceName}" ✓`);
+      setHotkeySaveStatus(`Mic: ${deviceName}`);
       setTimeout(() => setHotkeySaveStatus(null), 3000);
       if (isTestingMic) {
         if (micTestTimerRef.current) clearTimeout(micTestTimerRef.current);
         await invoke('start_mic_test');
         micTestTimerRef.current = window.setTimeout(() => {
           stopTestingMic();
-          setHotkeySaveStatus('Mic test finished (1 min limit reached) ✓');
+          setHotkeySaveStatus('Mic test done (1 minute max)');
           setTimeout(() => setHotkeySaveStatus(null), 3000);
         }, 60000);
       }
@@ -341,13 +343,13 @@ export default function Dashboard() {
         if (micTestTimerRef.current) clearTimeout(micTestTimerRef.current);
         micTestTimerRef.current = window.setTimeout(() => {
           stopTestingMic();
-          setHotkeySaveStatus('Mic test finished (1 min limit reached) ✓');
+          setHotkeySaveStatus('Mic test done (1 minute max)');
           setTimeout(() => setHotkeySaveStatus(null), 3000);
         }, 60000);
       } catch (err) {
         console.error('Start mic test error:', err);
         setIsTestingMic(false);
-        setHotkeySaveStatus(`Mic test error: ${err}`);
+        setHotkeySaveStatus(`Mic test hiccup: ${err}`);
         setTimeout(() => setHotkeySaveStatus(null), 4000);
       }
     }
@@ -355,19 +357,28 @@ export default function Dashboard() {
 
   const handleSaveApiKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!apiKey.trim()) { setSaveStatus('Please enter a valid API key'); return; }
+    if (!apiKey.trim()) { setSaveStatus('Paste a key first'); return; }
     try {
       await invoke('save_api_key', { key: apiKey.trim() });
-      setSaveStatus('API key saved successfully ✓');
+      setSaveStatus('Saved! ✓');
       setTimeout(() => setSaveStatus(null), 3000);
-    } catch (err) { setSaveStatus(`Failed to save: ${err}`); }
+    } catch (err) { setSaveStatus(`Couldn't save that: ${err}`); }
+  };
+
+  const handleSaveGoogleKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await invoke('save_google_api_key', { key: googleKey.trim() });
+      setGoogleSaveStatus(googleKey.trim() ? 'Saved! ✓' : "Removed. Groq's got it from here.");
+      setTimeout(() => setGoogleSaveStatus(null), 3000);
+    } catch (err) { setGoogleSaveStatus(`Couldn't save that: ${err}`); }
   };
 
   const handleApplySystemPromptPreset = async (promptText: string) => {
     setSystemPrompt(promptText);
     try {
       await invoke('save_system_prompt', { prompt: promptText });
-      setSaveStatus('System prompt updated & active ✓');
+      setSaveStatus('Style saved ✓');
       setTimeout(() => setSaveStatus(null), 3000);
     } catch (err) { setSaveStatus(`Failed to save prompt: ${err}`); }
   };
@@ -377,7 +388,7 @@ export default function Dashboard() {
     try {
       await invoke('set_dictation_mode', { mode });
       await invoke('sync_window_size', { mode }).catch(() => {});
-      setHotkeySaveStatus(`Mode switched to ${mode === 'interactive' ? 'Interactive Review' : 'Push-to-Talk'} ✓`);
+      setHotkeySaveStatus(mode === 'interactive' ? 'Tap & review it is' : 'Hold to talk it is');
       setTimeout(() => setHotkeySaveStatus(null), 3000);
     } catch (err) { console.error('Set mode error:', err); }
   };
@@ -386,9 +397,9 @@ export default function Dashboard() {
     try {
       await invoke('register_hotkey', { hotkey: shortcut, shortcut });
       setSelectedShortcut(shortcut);
-      setHotkeySaveStatus(`Global trigger registered: "${shortcut}" ✓`);
+      setHotkeySaveStatus(`Talk key: ${shortcut}`);
     } catch (err) {
-      setHotkeySaveStatus(`Hotkey registration failed: ${err}`);
+      setHotkeySaveStatus(`That key didn't stick: ${err}`);
     }
     setTimeout(() => setHotkeySaveStatus(null), 3500);
   };
@@ -399,9 +410,9 @@ export default function Dashboard() {
     try {
       await invoke('register_hotkey', { hotkey: shortcut, shortcut });
       setSelectedShortcut(shortcut);
-      setHotkeySaveStatus(`Custom shortcut registered: "${shortcut}" ✓`);
+      setHotkeySaveStatus(`Talk key: ${shortcut}`);
     } catch (err) {
-      setHotkeySaveStatus(`Hotkey registration failed: ${err}`);
+      setHotkeySaveStatus(`That key didn't stick: ${err}`);
     }
     setTimeout(() => setHotkeySaveStatus(null), 3500);
   };
@@ -416,7 +427,7 @@ export default function Dashboard() {
       });
       setTestResult(res);
     } catch (err) {
-      setHotkeySaveStatus(`Test error: ${err}`);
+      setHotkeySaveStatus(`Test hiccup: ${err}`);
       setTimeout(() => setHotkeySaveStatus(null), 4000);
     } finally {
       setTestRunning(false);
@@ -429,10 +440,10 @@ export default function Dashboard() {
       const res = await invoke<VerificationTestResult[]>('run_verification_test_suite');
       setVerificationResults(res);
       const passedCount = res.filter((r) => r.passed).length;
-      setHotkeySaveStatus(`Verification Suite Finished: ${passedCount}/${res.length} Passed ✓`);
+      setHotkeySaveStatus(`${passedCount} of ${res.length} tests passed`);
       setTimeout(() => setHotkeySaveStatus(null), 4500);
     } catch (err) {
-      setHotkeySaveStatus(`Suite run failed: ${err}`);
+      setHotkeySaveStatus(`Tests didn't run: ${err}`);
       setTimeout(() => setHotkeySaveStatus(null), 4000);
     } finally {
       setVerificationSuiteRunning(false);
@@ -491,8 +502,8 @@ export default function Dashboard() {
     setOverlayPosition(posId);
     try {
       await invoke('set_overlay_position', { position: posId });
-      setHotkeySaveStatus(`Overlay position set to "${posId.replace('-', ' ')}" ✓`);
-    } catch (err) { setHotkeySaveStatus(`Position update error: ${err}`); }
+      setHotkeySaveStatus('Pill moved');
+    } catch (err) { setHotkeySaveStatus(`Couldn't move it: ${err}`); }
     setTimeout(() => setHotkeySaveStatus(null), 3000);
   };
 
@@ -514,7 +525,7 @@ export default function Dashboard() {
     setVocabulary(updated);
     try {
       await invoke('delete_vocabulary_entry', { id });
-      setHotkeySaveStatus('Word removed from vocabulary ✓');
+      setHotkeySaveStatus('Word removed');
       setTimeout(() => setHotkeySaveStatus(null), 2500);
     } catch (err) {
       console.error('Failed to delete word:', err);
@@ -540,7 +551,7 @@ export default function Dashboard() {
 
     try {
       await invoke('add_vocabulary_entry', { entry });
-      setHotkeySaveStatus(`Added "${entry.word}" to custom dictionary ✓`);
+      setHotkeySaveStatus(`Added "${entry.word}"`);
       setTimeout(() => setHotkeySaveStatus(null), 3000);
     } catch (err) {
       console.error('Failed to add word:', err);
@@ -563,7 +574,7 @@ export default function Dashboard() {
       setHotkeySaveStatus(status);
     } catch (err) {
       setVocabSettings(previous);
-      setHotkeySaveStatus(`Vocabulary mode error: ${err}`);
+      setHotkeySaveStatus(`Couldn't switch modes: ${err}`);
     }
     setTimeout(() => setHotkeySaveStatus(null), 2500);
   };
@@ -584,7 +595,7 @@ export default function Dashboard() {
   const handleCopyAllWords = () => {
     const text = vocabulary.map((v) => v.word).join(', ');
     navigator.clipboard.writeText(text);
-    setHotkeySaveStatus('Copied vocabulary words to clipboard ✓');
+    setHotkeySaveStatus('Copied your words');
     setTimeout(() => setHotkeySaveStatus(null), 3000);
   };
 
@@ -593,7 +604,7 @@ export default function Dashboard() {
     setVocabulary([]);
     try {
       await invoke('save_custom_vocabulary', { entries: [] });
-      setHotkeySaveStatus('Cleared custom vocabulary ✓');
+      setHotkeySaveStatus('All clear!');
       setTimeout(() => setHotkeySaveStatus(null), 3000);
     } catch (err) {
       console.error('Clear vocabulary error:', err);
@@ -604,7 +615,7 @@ export default function Dashboard() {
     setContextAwareEnabled(enabled);
     try {
       await invoke('set_context_aware_enabled', { enabled });
-      setHotkeySaveStatus(`Context-aware formatting ${enabled ? 'enabled' : 'disabled'} ✓`);
+      setHotkeySaveStatus(enabled ? 'Matching the app' : 'Same style everywhere');
       setTimeout(() => setHotkeySaveStatus(null), 3000);
     } catch (err) {
       console.error('Context toggle error:', err);
@@ -615,10 +626,10 @@ export default function Dashboard() {
     setStreamingEnabled(enabled);
     try {
       await invoke('set_streaming_enabled', { enabled });
-      setHotkeySaveStatus(`Live streaming ${enabled ? 'enabled' : 'disabled'} ✓`);
+      setHotkeySaveStatus(enabled ? 'Typing as it writes' : 'Pasting in one go');
     } catch (err) {
       setStreamingEnabled(!enabled);
-      setHotkeySaveStatus(`Failed to save streaming setting: ${err}`);
+      setHotkeySaveStatus(`Couldn't save that: ${err}`);
     }
     setTimeout(() => setHotkeySaveStatus(null), 3000);
   };
@@ -636,13 +647,13 @@ export default function Dashboard() {
   };
 
   const navTabs: { id: Tab; label: string; icon: any }[] = [
-    { id: 'api', label: 'AI Engine & Keys', icon: FlashIcon },
-    { id: 'audio', label: 'Audio & Devices', icon: Mic01Icon },
-    { id: 'mode', label: 'Dictation Modes', icon: Target02Icon },
-    { id: 'vocabulary', label: 'Custom Vocabulary', icon: Book02Icon },
-    { id: 'hotkeys', label: 'Hotkeys & Overlay', icon: KeyboardIcon },
-    { id: 'prompts', label: 'Engine', icon: AiBrain01Icon },
-    { id: 'testing', label: 'Smart Edit & Test Lab', icon: TestTube01Icon },
+    { id: 'api', label: 'API keys', icon: FlashIcon },
+    { id: 'audio', label: 'Mic', icon: Mic01Icon },
+    { id: 'mode', label: 'Modes', icon: Target02Icon },
+    { id: 'vocabulary', label: 'Words', icon: Book02Icon },
+    { id: 'hotkeys', label: 'Hotkey', icon: KeyboardIcon },
+    { id: 'prompts', label: 'Style', icon: AiBrain01Icon },
+    { id: 'testing', label: 'Test lab', icon: TestTube01Icon },
     { id: 'article', label: 'Why Rusper', icon: Idea01Icon },
   ];
 
@@ -664,33 +675,41 @@ export default function Dashboard() {
         <div className="flex items-center gap-2.5">
           <img
             src="/logo.png"
-            alt="Rusper Logo"
-            className="w-6 h-6 rounded-lg object-contain border border-white/10 shadow-sm"
+            alt=""
+            className="w-7 h-7 rounded-full object-contain border border-white/10"
           />
-          <h1 className="font-display italic text-2xl font-normal tracking-tight text-white leading-none">
-            Rusper
+          <h1 className="font-brand text-[28px] text-white leading-none">
+            rusper<span className="text-emerald-400">.</span>
           </h1>
         </div>
-        {hotkeySaveStatus && (
-          <motion.div
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            className="font-ui text-xs text-emerald-400 bg-emerald-950/60 border border-emerald-800/60 px-3 py-1 rounded-full flex items-center gap-1.5 shadow-sm"
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            {hotkeySaveStatus}
-          </motion.div>
-        )}
       </header>
+
+      {/* Toast: an inverted pill that springs up from the bottom */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center" aria-live="polite">
+        <AnimatePresence>
+          {hotkeySaveStatus && (
+            <motion.div
+              key={hotkeySaveStatus}
+              initial={{ opacity: 0, y: 24, scale: 0.9 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.96 }}
+              transition={{ type: 'spring', stiffness: 520, damping: 24 }}
+              className="font-ui text-[14px] font-extrabold text-zinc-950 bg-white px-5 py-2.5 rounded-full flex items-center gap-2 shadow-[0_18px_40px_-16px_rgba(0,0,0,0.9)]"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+              {hotkeySaveStatus}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
 
       {/* Main Apple macOS Split-View Layout */}
       <div className="flex flex-1 overflow-hidden gap-4">
         {/* Left Translucent Sidebar */}
         <aside className="w-60 flex flex-col shrink-0">
-          <nav className="apple-sidebar rounded-2xl p-2 flex flex-col gap-1 flex-1">
+          <nav className="apple-sidebar rounded-[34px] p-3 flex flex-col gap-1 flex-1 anim-rise">
             <div className="px-2.5 py-1.5">
-              <span className="font-ui text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">
+              <span className="shout text-zinc-500">
                 Settings
               </span>
             </div>
@@ -701,19 +720,19 @@ export default function Dashboard() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative w-full flex items-center gap-2.5 px-3 py-2 rounded-xl font-ui text-xs transition-colors cursor-pointer text-left ${
-                    isActive ? 'text-zinc-950 font-semibold' : 'text-zinc-400 font-medium hover:text-white hover:bg-white/[0.04]'
+                  className={`relative w-full flex items-center gap-3 px-4 py-2.5 rounded-full font-ui text-[14px] cursor-pointer text-left ${
+                    isActive ? 'text-zinc-950 font-extrabold' : 'text-zinc-400 font-bold hover:text-white hover:bg-white/[0.04]'
                   }`}
                 >
                   {isActive && (
                     <motion.div
                       layoutId="activeTabPill"
-                      className="absolute inset-0 bg-white rounded-xl shadow-[0_1px_8px_rgba(255,255,255,0.18)]"
-                      transition={{ type: 'spring', stiffness: 450, damping: 35 }}
+                      className="absolute inset-0 bg-white rounded-full shadow-[0_10px_24px_-12px_rgba(255,255,255,0.55)]"
+                      transition={{ type: 'spring', stiffness: 520, damping: 26 }}
                     />
                   )}
                   <span className="relative z-10 flex items-center justify-center shrink-0 opacity-90">
-                    <HugeiconsIcon icon={tab.icon} size={16} strokeWidth={1.75} />
+                    <HugeiconsIcon icon={tab.icon} size={18} strokeWidth={2.2} />
                   </span>
                   <span className="relative z-10">{tab.label}</span>
                 </button>
@@ -721,17 +740,17 @@ export default function Dashboard() {
             })}
 
             {/* Bottom Active Trigger Card */}
-            <div className="apple-grouped-card rounded-xl p-3 flex flex-col gap-1.5 mt-auto border border-white/[0.06]">
+            <div className="apple-grouped-card rounded-[26px] p-4 flex flex-col gap-2 mt-auto border border-white/[0.06]">
               <div className="flex items-center justify-between">
-                <span className="font-ui text-[10px] font-medium text-zinc-500 uppercase tracking-wider">
-                  Global Trigger
+                <span className="shout text-zinc-500">
+                  Talk key
                 </span>
-                <span className="font-code text-[9px] text-zinc-400 bg-white/[0.05] px-1.5 py-0.5 rounded">
-                  {dictationMode === 'interactive' ? 'Review' : 'Push-to-Talk'}
+                <span className="font-ui text-[11px] font-extrabold text-zinc-300 bg-white/[0.06] px-2.5 py-0.5 rounded-full">
+                  {dictationMode === 'interactive' ? 'Tap & review' : 'Hold to talk'}
                 </span>
               </div>
               <div className="flex items-center gap-2">
-                <kbd className="font-code text-xs font-bold text-white bg-black/40 border border-white/10 px-2.5 py-1 rounded-lg shadow-inner">
+                <kbd className="text-[15px] text-white bg-black/40 border border-white/10 px-3 py-1.5 rounded-[12px]">
                   {selectedShortcut}
                 </kbd>
               </div>
@@ -740,74 +759,93 @@ export default function Dashboard() {
         </aside>
 
         {/* Right Main Content Canvas */}
-        <main className="flex-1 apple-main-canvas rounded-2xl overflow-hidden flex flex-col relative">
-          <div className="flex-1 overflow-y-auto p-6 flex flex-col gap-6 scroll-smooth">
+        <main className="flex-1 apple-main-canvas rounded-[38px] overflow-hidden flex flex-col relative anim-rise">
+          <div className="flex-1 overflow-y-auto p-8 pb-24 flex flex-col gap-6 scroll-smooth">
             <AnimatePresence mode="wait">
               {/* TAB 1: AI Engine & Keys */}
               {activeTab === 'api' && (
                 <motion.div
                   key="api"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ type: 'spring', damping: 30, stiffness: 350 }}
+                  exit={{ opacity: 0, y: -8, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                   className="flex flex-col gap-6 max-w-2xl"
                 >
                   <div>
-                    <h2 className="font-display text-2xl font-normal text-white tracking-tight">AI Engine & API Credentials</h2>
-                    <p className="font-ui text-xs text-zinc-400 mt-1">Connect your Groq Cloud credentials for sub-300ms speech-to-text inference.</p>
+                    <h2 className="font-display text-[30px] font-black text-white tracking-[-0.03em] leading-[1.05]">Your keys</h2>
+                    <p className="font-ui text-[13px] text-zinc-400 mt-1">Google does the listening and tidying. Groq steps in if Google trips.</p>
                   </div>
 
-                  <form onSubmit={handleSaveApiKey} className="flex flex-col gap-4">
-                    <div className="apple-grouped-card rounded-2xl p-5 flex flex-col gap-4">
-                      <div className="flex flex-col gap-2">
-                        <div className="flex items-center justify-between">
-                          <label className="font-ui text-xs font-semibold text-zinc-300">Groq API Key</label>
-                          <button
-                            type="button"
-                            onClick={() => openExternalUrl('https://console.groq.com/keys')}
-                            className="font-ui text-xs text-zinc-400 hover:text-white underline cursor-pointer transition"
-                          >
-                            Get free API key on Groq ↗
-                          </button>
-                        </div>
-                        <div className="flex gap-2.5">
-                          <input
-                            type="password"
-                            value={apiKey}
-                            onChange={(e) => setApiKey(e.target.value)}
-                            placeholder="gsk_..."
-                            className="apple-input flex-1 rounded-xl px-3.5 py-2 text-xs text-white font-code placeholder:text-zinc-600 focus:outline-none"
-                          />
-                          <button
-                            type="submit"
-                            className="apple-btn-primary px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-                          >
-                            Save Key
-                          </button>
-                        </div>
-                        {saveStatus && <span className="font-ui text-xs font-medium text-emerald-400 mt-1">{saveStatus}</span>}
-                      </div>
-
-                      <div className="flex flex-col gap-2 pt-2 border-t border-white/[0.05]">
-                        <label className="font-ui text-xs font-semibold text-zinc-300">Whisper AI Model</label>
-                        <select
-                          value={selectedModel}
-                          onChange={(e) => setSelectedModel(e.target.value)}
-                          className="apple-input w-full rounded-xl px-3.5 py-2 text-xs text-white font-code focus:outline-none cursor-pointer bg-[#0c0c10]"
+                  <form onSubmit={handleSaveGoogleKey} className="flex flex-col gap-4">
+                    <div className="apple-grouped-card rounded-[28px] p-5 flex flex-col gap-2">
+                      <div className="flex items-center justify-between">
+                        <label className="font-ui text-[13px] font-extrabold text-zinc-300">Google AI Studio key <span className="text-zinc-500 font-bold">· main</span></label>
+                        <button
+                          type="button"
+                          onClick={() => openExternalUrl('https://aistudio.google.com/apikey')}
+                          className="font-ui text-[13px] text-zinc-400 hover:text-white underline cursor-pointer transition"
                         >
-                          <option value="whisper-large-v3-turbo">whisper-large-v3-turbo (Ultra Fast • ~200ms latency)</option>
-                          <option value="whisper-large-v3">whisper-large-v3 (Maximum Accuracy • Multilingual)</option>
-                        </select>
+                          Get one free ↗
+                        </button>
                       </div>
+                      <div className="flex gap-2.5">
+                        <input
+                          type="password"
+                          value={googleKey}
+                          onChange={(e) => setGoogleKey(e.target.value)}
+                          placeholder="AIza..."
+                          className="apple-input flex-1 rounded-full px-3.5 py-2 text-[13px] text-white font-code placeholder:text-zinc-600 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="apple-btn-primary px-4 py-2 rounded-full text-[13px] font-extrabold cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </div>
+                      {googleSaveStatus && <span className="font-ui text-[13px] font-bold text-emerald-400 mt-1">{googleSaveStatus}</span>}
+                    </div>
+                  </form>
+
+                  <form onSubmit={handleSaveApiKey} className="flex flex-col gap-4">
+                    <div className="apple-grouped-card rounded-[28px] p-5 flex flex-col gap-2">
+                      <div className="flex items-center justify-between">
+                        <label className="font-ui text-[13px] font-extrabold text-zinc-300">Groq key <span className="text-zinc-500 font-bold">· backup</span></label>
+                        <button
+                          type="button"
+                          onClick={() => openExternalUrl('https://console.groq.com/keys')}
+                          className="font-ui text-[13px] text-zinc-400 hover:text-white underline cursor-pointer transition"
+                        >
+                          Get one free ↗
+                        </button>
+                      </div>
+                      <div className="flex gap-2.5">
+                        <input
+                          type="password"
+                          value={apiKey}
+                          onChange={(e) => setApiKey(e.target.value)}
+                          placeholder="gsk_..."
+                          className="apple-input flex-1 rounded-full px-3.5 py-2 text-[13px] text-white font-code placeholder:text-zinc-600 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="apple-btn-primary px-4 py-2 rounded-full text-[13px] font-extrabold cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </div>
+                      {saveStatus && <span className="font-ui text-[13px] font-bold text-emerald-400 mt-1">{saveStatus}</span>}
                     </div>
 
-                    <div className="apple-grouped-card rounded-2xl p-4 flex flex-col gap-1.5 border border-white/[0.04]">
-                      <span className="font-ui text-xs font-medium text-zinc-300 flex items-center gap-1.5">
-                        ⚡ Cloud Hardware Acceleration
-                      </span>
-                      <p className="font-ui text-xs text-zinc-400 leading-relaxed">
-                        Rusper utilizes Groq Language Processing Units (LPUs) to execute Whisper Large v3 directly in the cloud at <strong>~216x real-time speed</strong>, eliminating CPU spikes, heat, and fan noise.
+                    <div className="apple-grouped-card rounded-[28px] p-4 flex flex-col gap-1.5 border border-white/[0.04]">
+                      <span className="font-ui text-[13px] font-bold text-zinc-300">Who does what</span>
+                      <p className="font-ui text-[13px] text-zinc-400 leading-relaxed">
+                        <strong className="text-zinc-200">Listening:</strong> Gemini 3.5 Transcribe hears you live, so your words are ready the moment you stop. If it trips, the recording goes to Gemini again, then to Groq Whisper.
+                        <br />
+                        <strong className="text-zinc-200">Tidying and Smart Edit:</strong> Gemini 3.5 Flash-Lite, then 3.1 Flash-Lite, then Groq.
+                        <br />
+                        One key is enough. Only got a Groq key? That works too.
                       </p>
                     </div>
                   </form>
@@ -818,36 +856,36 @@ export default function Dashboard() {
               {activeTab === 'audio' && (
                 <motion.div
                   key="audio"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ type: 'spring', damping: 30, stiffness: 350 }}
+                  exit={{ opacity: 0, y: -8, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                   className="flex flex-col gap-6 max-w-2xl"
                 >
                   <div>
-                    <h2 className="font-display text-2xl font-normal text-white tracking-tight">Audio Input & Microphone Test</h2>
-                    <p className="font-ui text-xs text-zinc-400 mt-1">Select your input device and monitor real-time hardware sampling at 16kHz mono.</p>
+                    <h2 className="font-display text-[30px] font-black text-white tracking-[-0.03em] leading-[1.05]">Your mic</h2>
+                    <p className="font-ui text-[13px] text-zinc-400 mt-1">Pick a mic and give it a quick test.</p>
                   </div>
 
                   <div className="flex flex-col gap-4">
-                    <div className="apple-grouped-card rounded-2xl p-5 flex flex-col gap-4">
+                    <div className="apple-grouped-card rounded-[28px] p-5 flex flex-col gap-4">
                       <div className="flex flex-col gap-2">
                         <div className="flex justify-between items-center">
-                          <label className="font-ui text-xs font-semibold text-zinc-300">Active Microphone</label>
+                          <label className="font-ui text-[13px] font-extrabold text-zinc-300">Microphone</label>
                           <button
                             type="button"
                             onClick={() => { invoke<string[]>('get_audio_devices').then((devs) => { if (devs) setAudioDevices(devs); }); }}
-                            className="font-ui text-xs text-zinc-400 hover:text-white underline cursor-pointer"
+                            className="font-ui text-[13px] text-zinc-400 hover:text-white underline cursor-pointer"
                           >
-                            ↻ Refresh Devices
+                            ↻ Refresh
                           </button>
                         </div>
                         <select
                           value={selectedDevice}
                           onChange={(e) => handleDeviceChange(e.target.value)}
-                          className="apple-input w-full rounded-xl px-3.5 py-2 text-xs text-white font-code cursor-pointer focus:outline-none bg-[#0c0c10]"
+                          className="apple-input w-full rounded-full px-3.5 py-2 text-[13px] text-white font-code cursor-pointer focus:outline-none bg-[#0c0c10]"
                         >
-                          <option value="default">Default Windows Microphone (System Default)</option>
+                          <option value="default">Windows default mic</option>
                           {audioDevices.map((dev, idx) => <option key={idx} value={dev}>{dev}</option>)}
                         </select>
                       </div>
@@ -855,19 +893,19 @@ export default function Dashboard() {
                       <div className="flex flex-col gap-3 pt-3 border-t border-white/[0.05]">
                         <div className="flex justify-between items-center">
                           <div className="flex items-center gap-2">
-                            <span className="font-ui text-xs font-semibold text-zinc-200">Live Hardware dB Level</span>
+                            <span className="font-ui text-[13px] font-extrabold text-zinc-200">Mic level</span>
                             {isTestingMic && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />}
                           </div>
                           <button
                             type="button"
                             onClick={toggleMicTest}
-                            className={`px-3 py-1.5 rounded-xl font-ui text-xs font-medium transition cursor-pointer ${
+                            className={`px-3 py-1.5 rounded-full font-ui text-[13px] font-bold transition cursor-pointer ${
                               isTestingMic
                                 ? 'bg-red-500/20 text-red-300 border border-red-500/30 hover:bg-red-500/30'
                                 : 'apple-btn-secondary'
                             }`}
                           >
-                            {isTestingMic ? '⏹ Stop Testing' : '▶ Test Live Levels'}
+                            {isTestingMic ? '■ Stop' : '▶ Test my mic'}
                           </button>
                         </div>
 
@@ -878,13 +916,13 @@ export default function Dashboard() {
                               style={{ width: `${Math.min(100, Math.max(3, Math.round(micVolume * 100)))}%` }}
                             />
                           </div>
-                          <span className="font-code text-xs font-semibold text-zinc-300 shrink-0 w-10 text-right">
+                          <span className="font-code text-[13px] font-extrabold text-zinc-300 shrink-0 w-10 text-right">
                             {Math.min(100, Math.round(micVolume * 100))}%
                           </span>
                         </div>
 
                         {/* Smooth Visualizer Bars */}
-                        <div className="flex items-end justify-between h-12 pt-2 px-3 bg-black/40 rounded-xl border border-white/[0.04] overflow-hidden">
+                        <div className="flex items-end justify-between h-12 pt-2 px-3 bg-black/40 rounded-[20px] border border-white/[0.04] overflow-hidden">
                           {Array.from({ length: 20 }).map((_, i) => {
                             const taper = Math.sin(((i + 1) / 21) * Math.PI);
                             const baseVol = Math.round(micVolume * 100);
@@ -915,28 +953,28 @@ export default function Dashboard() {
               {activeTab === 'mode' && (
                 <motion.div
                   key="mode"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ type: 'spring', damping: 30, stiffness: 350 }}
+                  exit={{ opacity: 0, y: -8, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                   className="flex flex-col gap-6 max-w-2xl"
                 >
                   <div>
-                    <h2 className="font-display text-2xl font-normal text-white tracking-tight">Dictation Operating Modes</h2>
-                    <p className="font-ui text-xs text-zinc-400 mt-1">Choose how Rusper interacts with your speech and active applications.</p>
+                    <h2 className="font-display text-[30px] font-black text-white tracking-[-0.03em] leading-[1.05]">How you talk</h2>
+                    <p className="font-ui text-[13px] text-zinc-400 mt-1">Hold to talk, or tap and check first. Your call.</p>
                   </div>
 
                   <div className="grid grid-cols-2 gap-3.5">
                     <button
                       onClick={() => handleSetDictationMode('interactive')}
-                      className={`relative p-5 rounded-2xl flex flex-col gap-2 transition cursor-pointer text-left border ${
+                      className={`relative p-5 rounded-[26px] flex flex-col gap-2 transition cursor-pointer text-left border lift press-soft ${
                         dictationMode === 'interactive'
                           ? 'bg-white/[0.08] text-white border-white/40 shadow-sm'
                           : 'apple-grouped-card text-zinc-300 hover:text-white hover:bg-white/[0.04]'
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-ui text-sm font-semibold">Interactive Review</span>
+                        <span className="font-ui text-[15px] font-extrabold">Tap & review</span>
                         {dictationMode === 'interactive' ? (
                           <svg
                             className="w-4 h-4 text-white shrink-0"
@@ -954,21 +992,21 @@ export default function Dashboard() {
                           <div className="w-4 h-4 rounded-full border border-white/20 shrink-0" />
                         )}
                       </div>
-                      <p className="font-ui text-xs text-zinc-400 leading-relaxed">
-                        Press hotkey once to record. Displays a floating review card to edit, redo (<kbd className="font-code text-[10px]">R</kbd>), or paste (<kbd className="font-code text-[10px]">↵</kbd>).
+                      <p className="font-ui text-[13px] text-zinc-400 leading-relaxed">
+                        Tap once to start, tap again to stop. A little card lets you check it: <kbd className="text-[11px] px-1.5 py-0.5 rounded-[6px] bg-white/10">R</kbd> to redo, <kbd className="text-[11px] px-1.5 py-0.5 rounded-[6px] bg-white/10">↵</kbd> to paste.
                       </p>
                     </button>
 
                     <button
                       onClick={() => handleSetDictationMode('push_to_talk')}
-                      className={`relative p-5 rounded-2xl flex flex-col gap-2 transition cursor-pointer text-left border ${
+                      className={`relative p-5 rounded-[26px] flex flex-col gap-2 transition cursor-pointer text-left border lift press-soft ${
                         dictationMode === 'push_to_talk'
                           ? 'bg-white/[0.08] text-white border-white/40 shadow-sm'
                           : 'apple-grouped-card text-zinc-300 hover:text-white hover:bg-white/[0.04]'
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-ui text-sm font-semibold">Push-to-Talk Capsule</span>
+                        <span className="font-ui text-[15px] font-extrabold">Hold to talk</span>
                         {dictationMode === 'push_to_talk' ? (
                           <svg
                             className="w-4 h-4 text-white shrink-0"
@@ -986,50 +1024,50 @@ export default function Dashboard() {
                           <div className="w-4 h-4 rounded-full border border-white/20 shrink-0" />
                         )}
                       </div>
-                      <p className="font-ui text-xs text-zinc-400 leading-relaxed">
-                        Hold hotkey while speaking. Releasing the key transcribes & auto-pastes directly into the active field with zero clicks.
+                      <p className="font-ui text-[13px] text-zinc-400 leading-relaxed">
+                        Hold the key and talk. Let go and it's pasted. No clicks.
                       </p>
                     </button>
                   </div>
 
                   {/* Live Streaming Toggle (Push-to-Talk dictation) */}
-                  <div className="apple-grouped-card rounded-2xl p-4 flex items-center justify-between gap-4 border border-white/[0.06]">
+                  <div className="apple-grouped-card rounded-[28px] p-4 flex items-center justify-between gap-4 border border-white/[0.06]">
                     <div className="flex flex-col">
                       <div className="flex items-center gap-2">
-                        <span className="font-ui text-xs font-semibold text-white">Stream text as it's written</span>
+                        <span className="font-ui text-[13px] font-extrabold text-white">Type as it writes</span>
                         {streamingEnabled && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
                       </div>
-                      <span className="font-ui text-[11px] text-zinc-400 leading-relaxed">
-                        Push-to-Talk: text flows into the field phrase by phrase while the AI writes it. Smart Edit always replaces your selection in one go.
+                      <span className="font-ui text-xs text-zinc-400 leading-relaxed">
+                        In hold-to-talk, words land phrase by phrase while the AI tidies. Smart Edit still swaps your selection in one go.
                       </span>
                     </div>
                     <button
                       type="button"
                       role="switch"
                       aria-checked={streamingEnabled}
-                      aria-label="Stream text as it's written"
+                      aria-label="Type as it writes"
                       onClick={() => handleToggleStreaming(!streamingEnabled)}
-                      className={`w-9 h-5 rounded-full p-0.5 transition-colors cursor-pointer flex items-center shrink-0 ${
+                      className={`w-12 h-7 rounded-full p-1 cursor-pointer flex items-center shrink-0 ${
                         streamingEnabled ? 'bg-emerald-500' : 'bg-zinc-700'
                       }`}
                     >
                       <motion.div
                         layout
                         transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-                        className={`w-4 h-4 rounded-full bg-white shadow-sm ${streamingEnabled ? 'ml-auto' : 'ml-0'}`}
+                        className={`w-5 h-5 rounded-full bg-white shadow-sm ${streamingEnabled ? 'ml-auto' : 'ml-0'}`}
                       />
                     </button>
                   </div>
 
                   {/* Smart Safeguards */}
-                  <div className="apple-grouped-card rounded-2xl border border-white/[0.06] overflow-hidden text-xs">
+                  <div className="apple-grouped-card rounded-[28px] border border-white/[0.06] overflow-hidden text-[13px]">
                     <button
                       type="button"
                       onClick={() => setIsSafeguardsOpen(!isSafeguardsOpen)}
-                      className="w-full px-4 py-3 flex items-center justify-between font-ui font-medium text-zinc-300 cursor-pointer hover:bg-white/[0.03] transition"
+                      className="w-full px-4 py-3 flex items-center justify-between font-ui font-bold text-zinc-300 cursor-pointer hover:bg-white/[0.03] transition"
                     >
-                      <span className="flex items-center gap-2"><span>🛡️</span> Built-in Dictation Safeguards</span>
-                      <span className="font-code text-xs text-zinc-500">{isSafeguardsOpen ? 'Hide ▲' : 'Details ▼'}</span>
+                      <span className="flex items-center gap-2"><span>🛟</span> Little safety nets</span>
+                      <span className="font-code text-[13px] text-zinc-500">{isSafeguardsOpen ? 'Hide' : 'Show'}</span>
                     </button>
                     <AnimatePresence>
                       {isSafeguardsOpen && (
@@ -1039,10 +1077,10 @@ export default function Dashboard() {
                           exit={{ height: 0, opacity: 0 }}
                           className="px-4 pb-4 border-t border-white/[0.04]"
                         >
-                          <ul className="font-ui text-xs text-zinc-400 leading-relaxed flex flex-col gap-2 list-disc pl-4 mt-3">
-                            <li><strong>90-Second Buffer Ceiling</strong>: Prevents unbounded audio capture in long dictations.</li>
-                            <li><strong>15-Second Silence Auto-Pause</strong>: Auto-pauses recording when speech ceases.</li>
-                            <li><strong>Active Target Validation</strong>: Confirms active application window before text injection.</li>
+                          <ul className="font-ui text-[13px] text-zinc-400 leading-relaxed flex flex-col gap-2 list-disc pl-4 mt-3">
+                            <li><strong className="text-zinc-200">90-second cap:</strong> long rants stop at 90 seconds, so nothing runs forever.</li>
+                            <li><strong className="text-zinc-200">15 quiet seconds:</strong> you get a nudge that the mic is still on.</li>
+                            <li><strong className="text-zinc-200">Right window:</strong> Rusper pastes back into the app you were in.</li>
                           </ul>
                         </motion.div>
                       )}
@@ -1055,33 +1093,33 @@ export default function Dashboard() {
               {activeTab === 'vocabulary' && (
                 <motion.div
                   key="vocabulary"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ type: 'spring', damping: 30, stiffness: 350 }}
+                  exit={{ opacity: 0, y: -8, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                   className="flex flex-col gap-5 max-w-2xl"
                 >
                   {/* Clean Header */}
                   <div>
-                    <h2 className="font-display text-2xl font-normal text-white tracking-tight">Custom Vocabulary</h2>
-                    <p className="font-ui text-xs text-zinc-400 mt-1">
-                      Biases Whisper speech recognition and guarantees exact casing for specialized jargon, acronyms, and product names.
+                    <h2 className="font-display text-[30px] font-black text-white tracking-[-0.03em] leading-[1.05]">Words to nail</h2>
+                    <p className="font-ui text-[13px] text-zinc-400 mt-1">
+                      Names, jargon and product words Rusper should always spell right.
                     </p>
                   </div>
 
                   {/* 1. Subtle macOS App-Aware Context Switch */}
-                  <div className="apple-grouped-card rounded-2xl p-4 flex items-center justify-between border border-white/[0.06]">
+                  <div className="apple-grouped-card rounded-[28px] p-4 flex items-center justify-between border border-white/[0.06]">
                     <div className="flex items-center gap-3">
-                      <span className="text-base opacity-80">🎯</span>
+                      <span className="text-[17px] opacity-80">🎯</span>
                       <div className="flex flex-col">
                         <div className="flex items-center gap-2">
-                          <span className="font-ui text-xs font-semibold text-white">App-Aware Context Formatting</span>
+                          <span className="font-ui text-[13px] font-extrabold text-white">Match the app</span>
                           {contextAwareEnabled && (
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                           )}
                         </div>
-                        <span className="font-ui text-[11px] text-zinc-400">
-                          {activeContext ? `${activeContext.process_name} (${activeContext.app_category})` : 'Auto-adapts for IDEs, Terminals, Email, Slack'}
+                        <span className="font-ui text-xs text-zinc-400">
+                          {activeContext ? `${activeContext.process_name} (${activeContext.app_category})` : 'Adjusts for code editors, terminals, email and chat'}
                         </span>
                       </div>
                     </div>
@@ -1091,24 +1129,24 @@ export default function Dashboard() {
                         type="button"
                         onClick={handleRefreshActiveContext}
                         disabled={isContextLoading}
-                        className="text-[11px] font-ui text-zinc-400 hover:text-white transition cursor-pointer"
+                        className="text-xs font-ui text-zinc-400 hover:text-white transition cursor-pointer"
                         title="Scan current foreground app"
                       >
-                        {isContextLoading ? 'Scanning...' : 'Scan Context ↻'}
+                        {isContextLoading ? 'Looking…' : 'Check app ↻'}
                       </button>
 
                       {/* iOS-Style Toggle Switch */}
                       <button
                         type="button"
                         onClick={() => handleToggleContextAware(!contextAwareEnabled)}
-                        className={`w-9 h-5 rounded-full p-0.5 transition-colors cursor-pointer flex items-center ${
+                        className={`w-12 h-7 rounded-full p-1 cursor-pointer flex items-center shrink-0 ${
                           contextAwareEnabled ? 'bg-emerald-500' : 'bg-zinc-700'
                         }`}
                       >
                         <motion.div
                           layout
                           transition={{ type: 'spring', stiffness: 500, damping: 30 }}
-                          className={`w-4 h-4 rounded-full bg-white shadow-sm ${
+                          className={`w-5 h-5 rounded-full bg-white shadow-sm ${
                             contextAwareEnabled ? 'ml-auto' : 'ml-0'
                           }`}
                         />
@@ -1118,12 +1156,12 @@ export default function Dashboard() {
 
                   {/* 2. Vocabulary Mode Selector */}
                   {vocabCatalog && (
-                    <div className="apple-grouped-card rounded-2xl p-4 flex flex-col gap-3 border border-white/[0.06]">
+                    <div className="apple-grouped-card rounded-[28px] p-4 flex flex-col gap-3 border border-white/[0.06]">
                       <div className="flex items-center justify-between">
-                        <span className="font-ui text-xs font-semibold text-white">Vocabulary Mode</span>
+                        <span className="font-ui text-[13px] font-extrabold text-white">Mode</span>
                         {vocabPreview && (
-                          <span className="font-code text-[10px] text-zinc-400 bg-white/[0.06] px-2 py-0.5 rounded-full">
-                            {vocabPreview.term_count} terms active
+                          <span className="font-code text-[11px] text-zinc-400 bg-white/[0.06] px-2 py-0.5 rounded-full">
+                            {vocabPreview.term_count} words on
                           </span>
                         )}
                       </div>
@@ -1135,7 +1173,7 @@ export default function Dashboard() {
                             type="button"
                             onClick={() => handleSelectVocabMode(mode)}
                             title={mode.description}
-                            className={`px-3 py-1.5 rounded-xl text-[11px] font-ui font-medium transition cursor-pointer border ${
+                            className={`px-3 py-1.5 rounded-full text-xs font-ui font-bold transition cursor-pointer border ${
                               vocabSettings.mode === mode.id
                                 ? 'bg-white text-zinc-950 border-white'
                                 : 'bg-white/[0.03] text-zinc-300 border-white/[0.06] hover:bg-white/[0.07]'
@@ -1146,7 +1184,7 @@ export default function Dashboard() {
                         ))}
                       </div>
 
-                      <div className="font-ui text-[11px] text-zinc-400 leading-relaxed">
+                      <div className="font-ui text-xs text-zinc-400 leading-relaxed">
                         {vocabSettings.mode === 'auto' ? (
                           <>
                             {contextAwareEnabled && activeContext
@@ -1155,7 +1193,7 @@ export default function Dashboard() {
                             {modePackIds.map(packName).join(', ')}
                             {!contextAwareEnabled && (
                               <span className="block text-amber-400/80 mt-0.5">
-                                App-Aware Context is off, so Auto can't see which app you're in and uses the general packs.
+                                Match the app is off, so Auto can't tell where you are and uses the everyday packs.
                               </span>
                             )}
                           </>
@@ -1166,9 +1204,9 @@ export default function Dashboard() {
 
                       {vocabPreview && vocabPreview.pack_ids.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-ui text-[10px] uppercase tracking-wider text-zinc-500 mr-1">Active now</span>
+                          <span className="font-ui text-[11px] uppercase tracking-[0.1em] text-zinc-500 mr-1">On now</span>
                           {vocabPreview.pack_ids.map((id) => (
-                            <span key={id} className="font-ui text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
+                            <span key={id} className="font-ui text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
                               {packName(id)}
                             </span>
                           ))}
@@ -1180,12 +1218,12 @@ export default function Dashboard() {
                           <button
                             type="button"
                             onClick={() => setShowWhisperPrompt(!showWhisperPrompt)}
-                            className="font-ui text-[11px] text-zinc-500 hover:text-white transition cursor-pointer"
+                            className="font-ui text-xs text-zinc-500 hover:text-white transition cursor-pointer"
                           >
-                            {showWhisperPrompt ? 'Hide' : 'Show'} what Whisper hears as hints
+                            {showWhisperPrompt ? 'Hide' : 'Show'} the hint list
                           </button>
                           {showWhisperPrompt && (
-                            <p className="mt-1.5 font-code text-[10px] text-zinc-400 bg-black/30 rounded-lg p-2 leading-relaxed select-text">
+                            <p className="mt-1.5 font-code text-[11px] text-zinc-400 bg-black/30 rounded-[14px] p-2 leading-relaxed select-text">
                               {vocabPreview.whisper_prompt}
                             </p>
                           )}
@@ -1196,10 +1234,10 @@ export default function Dashboard() {
 
                   {/* 3. Vocabulary Packs */}
                   {vocabCatalog && (
-                    <div className="apple-grouped-card rounded-2xl overflow-hidden flex flex-col border border-white/[0.06]">
+                    <div className="apple-grouped-card rounded-[28px] overflow-hidden flex flex-col border border-white/[0.06]">
                       <div className="px-4 py-2.5 flex items-center justify-between border-b border-white/[0.05] bg-black/20">
-                        <span className="font-ui text-xs font-medium text-zinc-300">Packs</span>
-                        <span className="font-ui text-[10px] text-zinc-500">"Always on" adds a pack to every mode</span>
+                        <span className="font-ui text-[13px] font-bold text-zinc-300">Packs</span>
+                        <span className="font-ui text-[11px] text-zinc-500">Always on keeps a pack in every mode</span>
                       </div>
                       <div className="flex flex-col divide-y divide-white/[0.04]">
                         {vocabCatalog.packs.map((pack) => {
@@ -1215,18 +1253,18 @@ export default function Dashboard() {
                                   className="flex flex-col items-start text-left cursor-pointer min-w-0"
                                 >
                                   <span className="flex items-center gap-2">
-                                    <span className="font-ui text-xs font-semibold text-white">{pack.name}</span>
-                                    <span className="font-code text-[10px] text-zinc-500">{pack.entries.length} words {expanded ? '▴' : '▾'}</span>
+                                    <span className="font-ui text-[13px] font-extrabold text-white">{pack.name}</span>
+                                    <span className="font-code text-[11px] text-zinc-500">{pack.entries.length} words {expanded ? '▴' : '▾'}</span>
                                     {inMode && (
-                                      <span className="font-ui text-[10px] text-emerald-300 bg-emerald-500/10 px-1.5 py-0.5 rounded">in mode</span>
+                                      <span className="font-ui text-[11px] text-emerald-300 bg-emerald-500/10 px-1.5 py-0.5 rounded-full">in this mode</span>
                                     )}
                                   </span>
-                                  <span className="font-ui text-[11px] text-zinc-400 truncate">{pack.description}</span>
+                                  <span className="font-ui text-xs text-zinc-400 truncate">{pack.description}</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleToggleExtraPack(pack)}
-                                  className={`shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-ui font-medium transition cursor-pointer border ${
+                                  className={`shrink-0 px-2.5 py-1 rounded-full text-[11px] font-ui font-bold transition cursor-pointer border ${
                                     alwaysOn
                                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                                       : 'text-zinc-400 border-white/[0.08] hover:text-white'
@@ -1241,7 +1279,7 @@ export default function Dashboard() {
                                     <span
                                       key={e.word}
                                       title={e.sounds_like ? `Fixes: ${e.sounds_like}` : e.prompt_only ? 'Hint only, never auto-replaced' : undefined}
-                                      className="font-code text-[10px] text-zinc-300 bg-white/[0.05] px-1.5 py-0.5 rounded"
+                                      className="font-code text-[11px] text-zinc-300 bg-white/[0.05] px-1.5 py-0.5 rounded-full"
                                     >
                                       {e.word}
                                     </span>
@@ -1256,55 +1294,55 @@ export default function Dashboard() {
                   )}
 
                   {/* 4. Minimal Inline Add Bar */}
-                  <form onSubmit={handleAddWordSubmit} className="apple-grouped-card rounded-2xl p-2.5 flex items-center gap-2">
+                  <form onSubmit={handleAddWordSubmit} className="apple-grouped-card rounded-[28px] p-2.5 flex items-center gap-2">
                     <input
                       type="text"
-                      placeholder="Word or Name (e.g. Rusper, kubectl, FastAPI)"
+                      placeholder="A word or name, like Rusper or kubectl"
                       value={newWord}
                       onChange={(e) => setNewWord(e.target.value)}
                       required
-                      className="apple-input flex-1 px-3 py-1.5 rounded-xl text-xs text-white font-code focus:outline-none placeholder:text-zinc-600"
+                      className="apple-input flex-1 px-3 py-1.5 rounded-full text-[13px] text-white font-code focus:outline-none placeholder:text-zinc-600"
                     />
                     <input
                       type="text"
-                      placeholder="Sounds like (optional, e.g. kube ctl)"
+                      placeholder="Sounds like… (optional)"
                       value={newSoundsLike}
                       onChange={(e) => setNewSoundsLike(e.target.value)}
-                      className="apple-input flex-1 px-3 py-1.5 rounded-xl text-xs text-white font-ui focus:outline-none placeholder:text-zinc-600"
+                      className="apple-input flex-1 px-3 py-1.5 rounded-full text-[13px] text-white font-ui focus:outline-none placeholder:text-zinc-600"
                     />
                     <button
                       type="submit"
                       disabled={!newWord.trim()}
-                      className="apple-btn-primary px-4 py-1.5 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                      className="apple-btn-primary px-4 py-1.5 rounded-full text-[13px] font-extrabold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                     >
                       + Add
                     </button>
                   </form>
 
                   {/* 5. Apple Settings-Style Grouped Dictionary List */}
-                  <div className="apple-grouped-card rounded-2xl overflow-hidden flex flex-col border border-white/[0.06]">
+                  <div className="apple-grouped-card rounded-[28px] overflow-hidden flex flex-col border border-white/[0.06]">
                     {/* Search & Counter Header */}
                     <div className="px-4 py-2.5 flex items-center justify-between border-b border-white/[0.05] bg-black/20">
                       <div className="flex items-center gap-2">
-                        <span className="font-ui text-xs font-medium text-zinc-300">My Words</span>
-                        <span className="font-code text-[10px] text-zinc-400 bg-white/[0.06] px-2 py-0.5 rounded-full">
+                        <span className="font-ui text-[13px] font-bold text-zinc-300">My words</span>
+                        <span className="font-code text-[11px] text-zinc-400 bg-white/[0.06] px-2 py-0.5 rounded-full">
                           {filteredVocabulary.length}
                         </span>
                       </div>
                       <input
                         type="text"
-                        placeholder="Search dictionary..."
+                        placeholder="Search your words…"
                         value={vocabSearch}
                         onChange={(e) => setVocabSearch(e.target.value)}
-                        className="apple-input px-2.5 py-1 rounded-lg text-xs text-white font-ui focus:outline-none w-44 placeholder:text-zinc-600"
+                        className="apple-input px-2.5 py-1 rounded-full text-[13px] text-white font-ui focus:outline-none w-44 placeholder:text-zinc-600"
                       />
                     </div>
 
                     {/* Word Rows */}
                     <div className="flex flex-col divide-y divide-white/[0.04] max-h-80 overflow-y-auto">
                       {filteredVocabulary.length === 0 ? (
-                        <div className="p-8 text-center text-zinc-500 text-xs font-ui">
-                          No vocabulary words found. Type a term in the add bar above.
+                        <div className="p-8 text-center text-zinc-500 text-[13px] font-ui">
+                          No words yet. Add one above.
                         </div>
                       ) : (
                         filteredVocabulary.map((item) => (
@@ -1319,23 +1357,23 @@ export default function Dashboard() {
                               <button
                                 type="button"
                                 onClick={() => handleToggleWord(item.id)}
-                                className={`w-4 h-4 rounded flex items-center justify-center border transition cursor-pointer ${
+                                className={`w-6 h-6 rounded-full flex items-center justify-center border-[3px] cursor-pointer ${
                                   item.enabled
-                                    ? 'bg-white text-zinc-950 border-white'
-                                    : 'border-zinc-600 bg-transparent'
+                                    ? 'bg-white text-zinc-950 border-white scale-100'
+                                    : 'border-zinc-600 bg-transparent hover:border-zinc-400'
                                 }`}
                               >
-                                {item.enabled && <span className="text-[10px] font-bold">✓</span>}
+                                {item.enabled && <span className="text-[11px] font-extrabold">✓</span>}
                               </button>
 
                               {/* Target Word */}
-                              <span className="font-code text-xs font-semibold text-white tracking-wide">
+                              <span className="font-code text-[13px] font-extrabold text-white tracking-wide">
                                 {item.word}
                               </span>
 
                               {/* Phonetic Sounds-Like Badge */}
                               {item.sounds_like && (
-                                <span className="font-ui text-[11px] text-zinc-400 italic">
+                                <span className="font-ui text-xs text-zinc-400 italic">
                                   "{item.sounds_like}"
                                 </span>
                               )}
@@ -1345,7 +1383,7 @@ export default function Dashboard() {
                             <button
                               type="button"
                               onClick={() => handleDeleteWord(item.id)}
-                              className="text-zinc-500 hover:text-red-400 p-1 rounded transition opacity-0 group-hover:opacity-100 cursor-pointer text-xs"
+                              className="w-7 h-7 flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 hover:rotate-90 rounded-full opacity-40 group-hover:opacity-100 cursor-pointer text-[14px]"
                               title="Delete word"
                             >
                               ✕
@@ -1356,23 +1394,23 @@ export default function Dashboard() {
                     </div>
 
                     {/* Footer Actions */}
-                    <div className="px-4 py-2 flex items-center justify-between border-t border-white/[0.04] bg-black/10 text-xs">
+                    <div className="px-4 py-2 flex items-center justify-between border-t border-white/[0.04] bg-black/10 text-[13px]">
                       <div className="flex items-center gap-3">
                         <button
                           type="button"
                           onClick={handleCopyAllWords}
-                          className="font-ui text-zinc-400 hover:text-white transition cursor-pointer text-[11px]"
+                          className="font-ui text-zinc-400 hover:text-white transition cursor-pointer text-xs"
                         >
-                          Copy Words
+                          Copy all
                         </button>
                       </div>
 
                       <button
                         type="button"
                         onClick={handleClearAllVocabulary}
-                        className="font-ui text-zinc-500 hover:text-red-400 transition cursor-pointer text-[11px]"
+                        className="font-ui text-zinc-500 hover:text-red-400 transition cursor-pointer text-xs"
                       >
-                        Clear Dictionary
+                        Clear all
                       </button>
                     </div>
                   </div>
@@ -1383,38 +1421,38 @@ export default function Dashboard() {
               {activeTab === 'hotkeys' && (
                 <motion.div
                   key="hotkeys"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ type: 'spring', damping: 30, stiffness: 350 }}
+                  exit={{ opacity: 0, y: -8, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                   className="flex flex-col gap-6 max-w-2xl"
                 >
                   <div>
-                    <h2 className="font-display text-2xl font-normal text-white tracking-tight">Global Hotkeys & Screen Placement</h2>
-                    <p className="font-ui text-xs text-zinc-400 mt-1">Configure global trigger key combinations and floating overlay position.</p>
+                    <h2 className="font-display text-[30px] font-black text-white tracking-[-0.03em] leading-[1.05]">Your talk key</h2>
+                    <p className="font-ui text-[13px] text-zinc-400 mt-1">Pick the key you hold to talk, and where the little pill shows up.</p>
                   </div>
 
-                  <div className="apple-grouped-card rounded-2xl p-5 flex items-center justify-between border border-white/[0.06]">
+                  <div className="apple-grouped-card rounded-[28px] p-5 flex items-center justify-between border border-white/[0.06]">
                     <div className="flex flex-col gap-0.5">
-                      <span className="font-ui text-xs font-semibold text-white">Active Global Trigger</span>
-                      <span className="font-ui text-xs text-zinc-400">Press this key anywhere in Windows to dictate</span>
+                      <span className="font-ui text-[13px] font-extrabold text-white">Talk key</span>
+                      <span className="font-ui text-[13px] text-zinc-400">Press it anywhere in Windows and start talking</span>
                     </div>
-                    <kbd className="font-code text-xs font-bold text-white bg-black/50 border border-white/10 px-3 py-1.5 rounded-lg shadow-inner">
+                    <kbd className="font-code text-[13px] font-extrabold text-white bg-black/50 border border-white/10 px-3 py-1.5 rounded-[8px] shadow-inner">
                       {selectedShortcut}
                     </kbd>
                   </div>
 
                   {/* Preset Grid */}
                   <div className="flex flex-col gap-2">
-                    <label className="font-ui text-xs font-semibold text-zinc-300">Quick Shortcut Presets</label>
+                    <label className="font-ui text-[13px] font-extrabold text-zinc-300">Quick picks</label>
                     <div className="grid grid-cols-3 gap-2">
                       {PRESET_SHORTCUTS.map((preset) => (
                         <button
                           key={preset}
                           onClick={() => handleApplyPresetShortcut(preset)}
-                          className={`px-3 py-2 rounded-xl text-xs font-code transition cursor-pointer border ${
+                          className={`px-3 py-2 rounded-full text-[13px] font-code transition cursor-pointer border ${
                             selectedShortcut === preset
-                              ? 'bg-white text-zinc-950 font-bold border-white shadow-sm'
+                              ? 'bg-white text-zinc-950 font-extrabold border-white shadow-sm'
                               : 'apple-grouped-card text-zinc-300 hover:text-white hover:border-zinc-500'
                           }`}
                         >
@@ -1425,13 +1463,13 @@ export default function Dashboard() {
                   </div>
 
                   {/* Custom Shortcut Builder */}
-                  <div className="apple-grouped-card rounded-2xl p-4 flex flex-col gap-3">
-                    <label className="font-ui text-xs font-semibold text-zinc-300">Build Custom Shortcut</label>
+                  <div className="apple-grouped-card rounded-[28px] p-4 flex flex-col gap-3">
+                    <label className="font-ui text-[13px] font-extrabold text-zinc-300">Make your own</label>
                     <div className="flex items-center gap-2">
                       <select
                         value={customModifier}
                         onChange={(e) => setCustomModifier(e.target.value)}
-                        className="apple-input rounded-xl px-3 py-1.5 text-xs text-white font-code cursor-pointer bg-[#0c0c10]"
+                        className="apple-input rounded-full px-3 py-1.5 text-[13px] text-white font-code cursor-pointer bg-[#0c0c10]"
                       >
                         <option value="None">None (Single Key)</option>
                         <option value="Ctrl + Alt">Ctrl + Alt</option>
@@ -1440,11 +1478,11 @@ export default function Dashboard() {
                         <option value="Ctrl">Ctrl</option>
                         <option value="Shift">Shift</option>
                       </select>
-                      <span className="font-ui text-xs text-zinc-400 font-bold">+</span>
+                      <span className="font-ui text-[13px] text-zinc-400 font-extrabold">+</span>
                       <select
                         value={customKey}
                         onChange={(e) => setCustomKey(e.target.value)}
-                        className="apple-input rounded-xl px-3 py-1.5 text-xs text-white font-code cursor-pointer bg-[#0c0c10]"
+                        className="apple-input rounded-full px-3 py-1.5 text-[13px] text-white font-code cursor-pointer bg-[#0c0c10]"
                       >
                         <option value="Insert">Insert</option>
                         <option value="ScrollLock">ScrollLock</option>
@@ -1477,43 +1515,43 @@ export default function Dashboard() {
                       </select>
                       <button
                         onClick={handleSaveCustomShortcut}
-                        className="apple-btn-secondary px-3.5 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ml-auto"
+                        className="apple-btn-secondary px-3.5 py-1.5 rounded-full text-[13px] font-extrabold transition cursor-pointer ml-auto"
                       >
-                        Set Hotkey
+                        Use this
                       </button>
                     </div>
                   </div>
 
                   {/* Unified Workflow Guidance */}
-                  <div className="apple-grouped-card rounded-2xl p-4 flex flex-col gap-1.5 border border-white/[0.04]">
-                    <span className="font-ui text-xs font-medium text-white flex items-center gap-1.5">
-                      ✨ Automatic Smart Edit & Dictation
+                  <div className="apple-grouped-card rounded-[28px] p-4 flex flex-col gap-1.5 border border-white/[0.04]">
+                    <span className="font-ui text-[13px] font-bold text-white flex items-center gap-1.5">
+                      ✨ One key, two tricks
                     </span>
-                    <p className="font-ui text-xs text-zinc-400 leading-relaxed">
-                      Rusper uses this single global hotkey for both workflows with zero friction:
+                    <p className="font-ui text-[13px] text-zinc-400 leading-relaxed">
+                      The same key does both:
                     </p>
-                    <ul className="font-ui text-xs text-zinc-400 leading-relaxed flex flex-col gap-1 list-disc pl-4 mt-0.5">
-                      <li><strong>Highlight text first</strong>: Press the hotkey to transform, shorten, translate, or rewrite the highlighted selection in place.</li>
-                      <li><strong>No text highlighted</strong>: Press the hotkey to dictate fresh speech directly at your active cursor.</li>
+                    <ul className="font-ui text-[13px] text-zinc-400 leading-relaxed flex flex-col gap-1 list-disc pl-4 mt-0.5">
+                      <li><strong className="text-zinc-200">Text highlighted:</strong> say what to change ("shorter", "in Spanish") and it's rewritten in place.</li>
+                      <li><strong className="text-zinc-200">Nothing highlighted:</strong> just talk, and it types where your cursor is.</li>
                     </ul>
                   </div>
 
                   {/* Overlay Position */}
                   <div className="flex flex-col gap-2">
-                    <label className="font-ui text-xs font-semibold text-zinc-300">Overlay Screen Position</label>
+                    <label className="font-ui text-[13px] font-extrabold text-zinc-300">Where the pill sits</label>
                     <div className="grid grid-cols-4 gap-2">
                       {[
-                        { id: 'bottom-center', label: 'Bottom Center' },
+                        { id: 'bottom-center', label: 'Bottom' },
                         { id: 'bottom-right', label: 'Bottom Right' },
                         { id: 'top-right', label: 'Top Right' },
-                        { id: 'center', label: 'Screen Center' },
+                        { id: 'center', label: 'Middle' },
                       ].map((pos) => (
                         <button
                           key={pos.id}
                           onClick={() => handleSetOverlayPosition(pos.id)}
-                          className={`px-3 py-2 rounded-xl font-ui text-xs font-medium transition cursor-pointer border ${
+                          className={`px-3 py-2 rounded-full font-ui text-[13px] font-bold transition cursor-pointer border ${
                             overlayPosition === pos.id
-                              ? 'bg-white text-zinc-950 font-semibold border-white shadow-sm'
+                              ? 'bg-white text-zinc-950 font-extrabold border-white shadow-sm'
                               : 'apple-grouped-card text-zinc-300 hover:text-white hover:border-zinc-500'
                           }`}
                         >
@@ -1529,20 +1567,20 @@ export default function Dashboard() {
               {activeTab === 'prompts' && (
                 <motion.div
                   key="prompts"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ type: 'spring', damping: 30, stiffness: 350 }}
+                  exit={{ opacity: 0, y: -8, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                   className="flex flex-col gap-6 max-w-2xl"
                 >
                   <div>
-                    <h2 className="font-display text-2xl font-normal text-white tracking-tight">AI Prompt Tuning & Personas</h2>
-                    <p className="font-ui text-xs text-zinc-400 mt-1">Select specialized editing personas or customize your custom LLM directives.</p>
+                    <h2 className="font-display text-[30px] font-black text-white tracking-[-0.03em] leading-[1.05]">How it tidies</h2>
+                    <p className="font-ui text-[13px] text-zinc-400 mt-1">Pick a style, or write your own rules.</p>
                   </div>
 
                   {/* Preset Personas */}
                   <div className="flex flex-col gap-2">
-                    <label className="font-ui text-xs font-semibold text-zinc-300">Persona Presets</label>
+                    <label className="font-ui text-[13px] font-extrabold text-zinc-300">Styles</label>
                     <div className="flex flex-col gap-2">
                       {PROMPT_PRESETS.map((preset) => {
                         const isSelected = systemPrompt.trim() === preset.prompt.trim();
@@ -1554,17 +1592,17 @@ export default function Dashboard() {
                             onMouseEnter={() => setHoveredPresetId(preset.id)}
                             onMouseLeave={() => setHoveredPresetId(null)}
                             onClick={() => handleApplySystemPromptPreset(preset.prompt)}
-                            className={`p-3.5 rounded-xl flex flex-col gap-1 transition cursor-pointer text-left border ${
+                            className={`p-4 rounded-[22px] flex flex-col gap-1 transition cursor-pointer text-left border lift press-soft ${
                               isSelected
                                 ? 'bg-white/[0.08] text-white border-white/40 shadow-sm'
                                 : 'apple-grouped-card text-zinc-300 hover:text-white hover:bg-white/[0.04]'
                             }`}
                           >
                             <div className="flex items-center justify-between">
-                              <span className="font-ui text-xs font-semibold">{preset.name}</span>
+                              <span className="font-ui text-[13px] font-extrabold">{preset.name}</span>
                               {isSelected && (
-                                <span className="text-[10px] bg-white text-zinc-950 px-2 py-0.5 rounded font-code font-bold">
-                                  ACTIVE
+                                <span className="text-[11px] bg-white text-zinc-950 px-2 py-0.5 rounded-full font-code font-extrabold">
+                                  ON
                                 </span>
                               )}
                             </div>
@@ -1574,7 +1612,7 @@ export default function Dashboard() {
                                   initial={{ opacity: 0, height: 0 }}
                                   animate={{ opacity: 1, height: 'auto' }}
                                   exit={{ opacity: 0, height: 0 }}
-                                  className="font-ui text-xs text-zinc-400 leading-relaxed mt-1"
+                                  className="font-ui text-[13px] text-zinc-400 leading-relaxed mt-1"
                                 >
                                   {preset.desc}
                                 </motion.p>
@@ -1589,20 +1627,20 @@ export default function Dashboard() {
                   {/* Custom Prompt Instructions */}
                   <div className="flex flex-col gap-2">
                     <div className="flex justify-between items-center">
-                      <label className="font-ui text-xs font-semibold text-zinc-300">Custom Prompt Instructions</label>
+                      <label className="font-ui text-[13px] font-extrabold text-zinc-300">Your own rules</label>
                       <button
                         type="button"
                         onClick={() => handleApplySystemPromptPreset(systemPrompt)}
-                        className="font-ui text-xs text-white font-semibold underline hover:text-zinc-300 transition cursor-pointer"
+                        className="font-ui text-[13px] text-white font-extrabold underline hover:text-zinc-300 transition cursor-pointer"
                       >
-                        Save Custom Prompt
+                        Save
                       </button>
                     </div>
                     <textarea
                       rows={7}
                       value={systemPrompt}
                       onChange={(e) => setSystemPrompt(e.target.value)}
-                      className="apple-input w-full rounded-xl p-3.5 text-xs text-zinc-200 font-code leading-relaxed focus:outline-none resize-none"
+                      className="apple-input w-full rounded-[20px] p-3.5 text-[13px] text-zinc-200 font-code leading-relaxed focus:outline-none resize-none"
                     />
                   </div>
                 </motion.div>
@@ -1612,22 +1650,22 @@ export default function Dashboard() {
               {activeTab === 'testing' && (
                 <motion.div
                   key="testing"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ type: 'spring', damping: 30, stiffness: 350 }}
+                  exit={{ opacity: 0, y: -8, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                   className="flex flex-col gap-6 max-w-3xl"
                 >
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="flex items-center gap-2">
-                        <h2 className="font-display text-2xl font-normal text-white tracking-tight">Smart Edit & AI Test Lab</h2>
-                        <span className="text-[10px] text-emerald-400 font-code font-bold bg-emerald-950/60 border border-emerald-800/60 px-2 py-0.5 rounded-full">
-                          TEST.MD VERIFIED
+                        <h2 className="font-display text-[30px] font-black text-white tracking-[-0.03em] leading-[1.05]">Test lab</h2>
+                        <span className="text-[11px] text-emerald-400 font-code font-extrabold bg-emerald-950/60 border border-emerald-800/60 px-2 py-0.5 rounded-full">
+                          TEST.MD
                         </span>
                       </div>
-                      <p className="font-ui text-xs text-zinc-400 mt-1">
-                        Live sandbox for voice transformation testing, test.md presets, and automated test suite verification.
+                      <p className="font-ui text-[13px] text-zinc-400 mt-1">
+                        Try Smart Edit without leaving the app, or run the whole test suite.
                       </p>
                     </div>
 
@@ -1635,46 +1673,46 @@ export default function Dashboard() {
                       type="button"
                       onClick={handleRunVerificationSuite}
                       disabled={verificationSuiteRunning}
-                      className="apple-btn-primary px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-md"
+                      className="apple-btn-primary px-3.5 py-2 rounded-full text-[13px] font-extrabold flex items-center gap-1.5 cursor-pointer shadow-md"
                     >
                       {verificationSuiteRunning ? (
                         <>
                           <div className="w-3.5 h-3.5 border-2 border-zinc-950/30 border-t-zinc-950 rounded-full animate-spin" />
-                          <span>Running 10 Tests...</span>
+                          <span>Running tests…</span>
                         </>
                       ) : (
                         <>
-                          <span>⚡ Run Verification Suite</span>
+                          <span>Run all 10 tests</span>
                         </>
                       )}
                     </button>
                   </div>
 
                   {/* Section A: Interactive Smart Edit Sandbox */}
-                  <div className="apple-grouped-card rounded-2xl p-5 flex flex-col gap-4 border border-white/[0.06]">
+                  <div className="apple-grouped-card rounded-[28px] p-5 flex flex-col gap-4 border border-white/[0.06]">
                     <div className="flex items-center justify-between">
-                      <span className="font-ui text-xs font-semibold text-white flex items-center gap-2">
-                        <span>🧪</span> Interactive Transformation Sandbox
+                      <span className="font-ui text-[13px] font-extrabold text-white flex items-center gap-2">
+                        <span>🧪</span> Try an edit
                       </span>
-                      <span className="font-code text-[11px] text-zinc-400">Groq LLM Fallback Pipeline</span>
+                      <span className="font-code text-xs text-zinc-400">Gemini first, Groq backup</span>
                     </div>
 
                     {/* Presets from test.md */}
                     <div className="flex flex-col gap-1.5">
-                      <span className="font-ui text-[11px] text-zinc-400 font-medium">test.md Category 1 Presets:</span>
+                      <span className="font-ui text-xs text-zinc-400 font-bold">Examples</span>
                       <div className="grid grid-cols-3 gap-2">
                         {SMART_EDIT_PRESETS.map((p, idx) => (
                           <button
                             key={p.id}
                             type="button"
                             onClick={() => handleSelectSmartEditPreset(idx)}
-                            className={`p-2 rounded-xl text-xs font-ui text-left transition cursor-pointer border ${
+                            className={`p-2 rounded-full text-[13px] font-ui text-left transition cursor-pointer border ${
                               selectedPresetIndex === idx
                                 ? 'bg-sky-950/50 text-sky-200 border-sky-500/50 shadow-sm'
                                 : 'bg-black/20 text-zinc-400 hover:text-white border-white/[0.04] hover:bg-white/[0.02]'
                             }`}
                           >
-                            <span className="font-semibold block truncate">{p.title}</span>
+                            <span className="font-extrabold block truncate">{p.title}</span>
                           </button>
                         ))}
                       </div>
@@ -1682,37 +1720,37 @@ export default function Dashboard() {
 
                     {/* Base Text Input */}
                     <div className="flex flex-col gap-1">
-                      <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                        <label className="font-medium text-zinc-300">Base Text (Simulated Highlighted Text):</label>
+                      <div className="flex items-center justify-between text-xs text-zinc-400">
+                        <label className="font-bold text-zinc-300">Your highlighted text</label>
                         <span className="font-code">{testBaseText.length} chars • {testBaseText.split(/\s+/).filter(Boolean).length} words</span>
                       </div>
                       <textarea
                         rows={3}
                         value={testBaseText}
                         onChange={(e) => setTestBaseText(e.target.value)}
-                        placeholder="Enter base text to be edited..."
-                        className="apple-input w-full rounded-xl p-3 text-xs text-zinc-200 font-code focus:outline-none resize-none leading-relaxed"
+                        placeholder="Paste some text to edit…"
+                        className="apple-input w-full rounded-[20px] p-3 text-[13px] text-zinc-200 font-code focus:outline-none resize-none leading-relaxed"
                       />
                     </div>
 
                     {/* Instruction Input + Quick Chips */}
                     <div className="flex flex-col gap-1.5">
-                      <label className="font-medium text-[11px] text-zinc-300">Spoken Voice Instruction / Directive:</label>
+                      <label className="font-bold text-xs text-zinc-300">What you'd say</label>
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
                           value={testInstruction}
                           onChange={(e) => setTestInstruction(e.target.value)}
-                          placeholder="e.g. make it shorter, convert to Spanish, formal tone..."
-                          className="apple-input flex-1 rounded-xl px-3 py-2 text-xs text-white font-ui focus:outline-none"
+                          placeholder="like “make it shorter” or “in Spanish”"
+                          className="apple-input flex-1 rounded-full px-3 py-2 text-[13px] text-white font-ui focus:outline-none"
                         />
                         <button
                           type="button"
                           onClick={handleRunSmartEditTest}
                           disabled={testRunning}
-                          className="apple-btn-secondary px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
+                          className="apple-btn-secondary px-4 py-2 rounded-full text-[13px] font-extrabold cursor-pointer shrink-0"
                         >
-                          {testRunning ? 'Transforming...' : 'Run Test ↵'}
+                          {testRunning ? 'Working on it…' : 'Try it ↵'}
                         </button>
                       </div>
 
@@ -1732,13 +1770,13 @@ export default function Dashboard() {
                       <motion.div
                         initial={{ opacity: 0, y: 4 }}
                         animate={{ opacity: 1, y: 0 }}
-                        className="apple-sub-well rounded-xl p-4 flex flex-col gap-2 border border-sky-500/20 bg-sky-950/10"
+                        className="apple-sub-well rounded-[20px] p-4 flex flex-col gap-2 border border-sky-500/20 bg-sky-950/10"
                       >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-ui font-semibold text-sky-300 flex items-center gap-1.5">
-                            <span>✨</span> Transformed Output
+                        <div className="flex items-center justify-between text-[13px]">
+                          <span className="font-ui font-extrabold text-sky-300 flex items-center gap-1.5">
+                            <span>✨</span> Here's the edit
                           </span>
-                          <div className="flex items-center gap-2 text-[11px] font-code text-zinc-400">
+                          <div className="flex items-center gap-2 text-xs font-code text-zinc-400">
                             <span>⏱️ {testResult.duration_ms}ms</span>
                             <span>•</span>
                             <span>{testResult.model_used}</span>
@@ -1746,16 +1784,16 @@ export default function Dashboard() {
                               type="button"
                               onClick={() => {
                                 navigator.clipboard.writeText(testResult.transformed_text);
-                                setHotkeySaveStatus('Transformed text copied to clipboard ✓');
+                                setHotkeySaveStatus('Copied!');
                                 setTimeout(() => setHotkeySaveStatus(null), 2500);
                               }}
                               className="text-sky-400 hover:text-sky-200 cursor-pointer ml-1"
                             >
-                              Copy 📋
+                              Copy
                             </button>
                           </div>
                         </div>
-                        <div className="font-code text-xs text-white leading-relaxed p-3 bg-black/40 rounded-lg border border-white/5 select-text">
+                        <div className="font-code text-[13px] text-white leading-relaxed p-3 bg-black/40 rounded-[14px] border border-white/5 select-text">
                           {testResult.transformed_text}
                         </div>
                       </motion.div>
@@ -1767,12 +1805,12 @@ export default function Dashboard() {
                     <motion.div
                       initial={{ opacity: 0, y: 6 }}
                       animate={{ opacity: 1, y: 0 }}
-                      className="apple-grouped-card rounded-2xl p-5 flex flex-col gap-4 border border-white/[0.06]"
+                      className="apple-grouped-card rounded-[28px] p-5 flex flex-col gap-4 border border-white/[0.06]"
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
-                          <span className="font-ui text-xs font-semibold text-white">Automated Verification Suite Results</span>
-                          <span className="text-[11px] font-code font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                          <span className="font-ui text-[13px] font-extrabold text-white">Test results</span>
+                          <span className="text-xs font-code font-extrabold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                             {verificationResults.filter((r) => r.passed).length} / {verificationResults.length} PASSED (
                             {Math.round((verificationResults.filter((r) => r.passed).length / verificationResults.length) * 100)}%)
                           </span>
@@ -1783,7 +1821,7 @@ export default function Dashboard() {
                         {verificationResults.map((r) => (
                           <div
                             key={r.id}
-                            className={`p-3 rounded-xl flex flex-col gap-1.5 border text-xs ${
+                            className={`p-3 rounded-[20px] flex flex-col gap-1.5 border text-[13px] ${
                               r.passed
                                 ? 'bg-emerald-950/20 border-emerald-500/20 text-emerald-200'
                                 : 'bg-rose-950/20 border-rose-500/20 text-rose-200'
@@ -1791,14 +1829,14 @@ export default function Dashboard() {
                           >
                             <div className="flex items-center justify-between">
                               <div className="flex items-center gap-2">
-                                <span className="font-code font-bold text-white">{r.id}</span>
-                                <span className="font-ui font-semibold text-white">{r.title}</span>
-                                <span className="text-[10px] text-zinc-400 font-ui">[{r.category}]</span>
+                                <span className="font-code font-extrabold text-white">{r.id}</span>
+                                <span className="font-ui font-extrabold text-white">{r.title}</span>
+                                <span className="text-[11px] text-zinc-400 font-ui">[{r.category}]</span>
                               </div>
                               <div className="flex items-center gap-2">
-                                <span className="font-code text-[11px] text-zinc-400">{r.duration_ms}ms</span>
+                                <span className="font-code text-xs text-zinc-400">{r.duration_ms}ms</span>
                                 <span
-                                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                  className={`text-[11px] font-extrabold px-1.5 py-0.5 rounded-full ${
                                     r.passed ? 'bg-emerald-500 text-zinc-950' : 'bg-rose-500 text-white'
                                   }`}
                                 >
@@ -1807,18 +1845,18 @@ export default function Dashboard() {
                               </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
-                              <div className="p-2 rounded bg-black/30 border border-white/5 font-code">
-                                <span className="text-zinc-500 block text-[10px]">SPEECH INSTRUCTION / INPUT:</span>
+                            <div className="grid grid-cols-2 gap-2 text-xs pt-1">
+                              <div className="p-2 rounded-[10px] bg-black/30 border border-white/5 font-code">
+                                <span className="text-zinc-500 block text-[11px]">What was said</span>
                                 <span className="text-zinc-300">"{r.input_speech}"</span>
                               </div>
-                              <div className="p-2 rounded bg-black/30 border border-white/5 font-code">
-                                <span className="text-zinc-500 block text-[10px]">ACTUAL LLM RESULT:</span>
+                              <div className="p-2 rounded-[10px] bg-black/30 border border-white/5 font-code">
+                                <span className="text-zinc-500 block text-[11px]">What came back</span>
                                 <span className="text-white">"{r.actual_output}"</span>
                               </div>
                             </div>
 
-                            <span className="text-[10px] text-zinc-400 font-ui italic">
+                            <span className="text-[11px] text-zinc-400 font-ui italic">
                               Note: {r.notes} • Expected Pattern: {r.expected_pattern}
                             </span>
                           </div>
@@ -1833,24 +1871,24 @@ export default function Dashboard() {
               {activeTab === 'article' && (
                 <motion.div
                   key="article"
-                  initial={{ opacity: 0, y: 6 }}
+                  initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  transition={{ type: 'spring', damping: 30, stiffness: 350 }}
+                  exit={{ opacity: 0, y: -8, transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] } }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 24 }}
                   className="flex flex-col gap-6 max-w-2xl"
                 >
                   <div>
-                    <div className="flex items-center gap-2 font-code text-xs text-zinc-500 mb-1">
+                    <div className="flex items-center gap-2 font-code text-[13px] text-zinc-500 mb-1">
                       <span>STORY</span> • <span>THE INSPIRATION</span>
                     </div>
-                    <h2 className="font-display text-3xl font-normal text-white tracking-tight leading-snug">
+                    <h2 className="font-display text-[34px] font-black text-white tracking-[-0.03em] leading-snug">
                       Why I Built Rusper
                     </h2>
-                    <p className="font-ui text-xs text-zinc-400 mt-1">A personal project crafted for speed, simplicity, and freedom.</p>
+                    <p className="font-ui text-[13px] text-zinc-400 mt-1">A personal project crafted for speed, simplicity, and freedom.</p>
                   </div>
 
-                  <div className="apple-grouped-card rounded-2xl p-6 flex flex-col gap-4 border border-white/[0.06]">
-                    <article className="font-ui text-zinc-300 leading-relaxed flex flex-col gap-4 text-sm">
+                  <div className="apple-grouped-card rounded-[28px] p-6 flex flex-col gap-4 border border-white/[0.06]">
+                    <article className="font-ui text-zinc-300 leading-relaxed flex flex-col gap-4 text-[15px]">
                       <p>
                         Recently, I saw an advertisement for tools like Whisper Flow and other voice dictation apps. The core concept felt magical: just talk, and your thoughts appear instantly on the screen without typing.
                       </p>
@@ -1861,9 +1899,9 @@ export default function Dashboard() {
                         I had never worked with <strong>Rust</strong> before. But I did know one thing: <strong>Rust makes desktop software blazingly fast and lightweight.</strong> So I teamed up with <strong>Antigravity</strong> to build <strong>Rusper</strong> from scratch.
                       </p>
                       <p>
-                        Rusper is <strong>100% free</strong> and open. There are no subscriptions, no credit cards, and no paywalls. All you need is your own free Groq API key, and it works like an absolute charm—transcribing your voice in milliseconds across any code editor, browser, or app you use.
+                        Rusper is <strong>100% free</strong> and open. There are no subscriptions, no credit cards, and no paywalls. All you need is your own free Google AI Studio (or Groq) key, and it works like an absolute charm—transcribing your voice in milliseconds across any code editor, browser, or app you use.
                       </p>
-                      <p className="text-zinc-500 text-xs italic pt-2 border-t border-white/[0.06]">
+                      <p className="text-zinc-500 text-[13px] italic pt-2 border-t border-white/[0.06]">
                         I hope Rusper saves you countless hours of typing and lets your ideas flow naturally. Enjoy! ✨
                       </p>
                     </article>

@@ -1,8 +1,10 @@
 pub mod audio;
 pub mod commands;
 pub mod context;
+pub mod gemini;
 pub mod groq;
 pub mod injector;
+pub mod keys;
 pub mod prompts;
 pub mod smart_edit;
 pub mod state;
@@ -85,10 +87,15 @@ fn emit_ui(app: &AppHandle, session_id: u64, ui_state: &str, is_smart: bool, ext
     let _ = app.emit("ui-state", payload);
 }
 
-/// Warms the Groq HTTPS connection while the user speaks (TLS handshake off the critical path).
+/// Warms the Google and Groq HTTPS connections while the user speaks (TLS handshake off the critical path).
 fn spawn_connection_prewarm(app: &AppHandle) {
-    let memory_key = app.state::<AppState>().custom_api_key.lock().ok().and_then(|g| g.clone());
-    if let Some(key) = memory_key.or_else(commands::get_saved_api_key) {
+    let keys = keys::ApiKeys::resolve(&app.state::<AppState>());
+    if let Some(key) = keys.google {
+        tauri::async_runtime::spawn(async move {
+            gemini::prewarm_connection(&key).await;
+        });
+    }
+    if let Some(key) = keys.groq {
         tauri::async_runtime::spawn(async move {
             groq::prewarm_connection(&key).await;
         });
@@ -403,10 +410,7 @@ pub fn run() {
                         crate::injector::suppress_alt_menu_activation();
 
                         // Check if API key is configured
-                        let has_api_key = {
-                            let guard = state.custom_api_key.lock().ok().and_then(|g| g.clone());
-                            guard.or_else(commands::get_saved_api_key).is_some()
-                        };
+                        let has_api_key = keys::ApiKeys::resolve(&state).any();
 
                         if !has_api_key {
                             if let Some(dashboard_window) = app.get_webview_window("dashboard") {
@@ -647,6 +651,11 @@ pub fn run() {
                     *guard = Some(key);
                 }
             }
+            if let Some(key) = keys::get_saved_google_key() {
+                if let Ok(mut guard) = app.state::<AppState>().google_api_key.lock() {
+                    *guard = Some(key);
+                }
+            }
 
             // Load Saved Dictation Mode
             let saved_mode = commands::get_saved_mode_str();
@@ -728,6 +737,8 @@ pub fn run() {
             cancel_popover,
             get_api_key,
             save_api_key,
+            get_google_api_key,
+            save_google_api_key,
             get_saved_hotkey,
             register_hotkey,
             set_overlay_position,

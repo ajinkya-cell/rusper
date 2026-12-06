@@ -55,15 +55,18 @@ export default function App() {
 
   // Load initial API key & dictation mode on startup
   useEffect(() => {
-    invoke<string | null>('get_api_key')
-      .then((key) => {
-        if (key) {
-          setApiKeyInput(key);
-        } else {
-          setViewState('settings');
-        }
-      })
-      .catch(() => setViewState('settings'));
+    // Google is the main engine; a Groq key alone also works.
+    Promise.all([
+      invoke<string | null>('get_google_api_key').catch(() => null),
+      invoke<string | null>('get_api_key').catch(() => null),
+    ]).then(([googleKey, groqKey]) => {
+      const key = googleKey || groqKey;
+      if (key) {
+        setApiKeyInput(key);
+      } else {
+        setViewState('settings');
+      }
+    });
 
     invoke<string>('get_dictation_mode')
       .then((m) => {
@@ -82,7 +85,7 @@ export default function App() {
       const clean = text ? text.trim() : '';
       if (!clean || clean === '(No audio detected)' || clean === '(No speech detected)') {
         setResultText('(No audio detected)');
-        showToast('🔇 No audio detected. Left input field blank.', 'warning');
+        showToast("Didn't catch that. Nothing was typed.", 'warning');
       } else {
         setResultText(clean);
       }
@@ -190,7 +193,7 @@ export default function App() {
       const clean = event.payload ? event.payload.trim() : '';
       if (!clean || clean === '(No audio detected)' || clean === '(No speech detected)') {
         setResultText('(No audio detected)');
-        showToast('🔇 No audio detected. Left input field blank.', 'warning');
+        showToast("Didn't catch that. Nothing was typed.", 'warning');
       } else {
         setResultText(clean);
       }
@@ -203,11 +206,11 @@ export default function App() {
     });
 
     const unlistenSilence = listen('silence-timeout', () => {
-      showToast('🔇 No audio detected for 15s. Dictation auto-paused.', 'warning');
+      showToast('15 quiet seconds. Still listening!', 'warning');
     });
 
     const unlistenMaxDuration = listen('max-duration-reached', async () => {
-      showToast('⏱️ Max recording limit reached (90s). Processing audio...', 'info');
+      showToast('90 seconds is the max. Wrapping up…', 'info');
       setViewState('processing');
       try {
         const text = await invoke<string>('stop_recording_and_process');
@@ -228,7 +231,7 @@ export default function App() {
           await invoke('sync_window_size', { mode: 'interactive' }).catch(() => {});
           if (!clean || clean === '(No audio detected)' || clean === '(No speech detected)') {
             setResultText('(No audio detected)');
-            showToast('🔇 No audio detected. Left input field blank.', 'warning');
+            showToast("Didn't catch that. Nothing was typed.", 'warning');
           } else {
             setResultText(clean);
           }
@@ -256,13 +259,13 @@ export default function App() {
 
   const handleAcceptText = useCallback(async () => {
     if (!resultText || resultText === '(No audio detected)' || resultText === '(No speech detected)') {
-      showToast('🔇 No audio detected. Nothing to paste.', 'warning');
+      showToast('Nothing to paste yet.', 'warning');
       return;
     }
     try {
       const isValidField = await invoke<boolean>('validate_active_text_field');
       if (!isValidField) {
-        showToast('⚠️ No active text field detected. Click into an app to paste.', 'warning');
+        showToast('Click into a text box, then paste.', 'warning');
         return;
       }
       setViewState('injected');
@@ -310,18 +313,20 @@ export default function App() {
   const handleSaveApiKey = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!apiKeyInput.trim()) {
-      setSaveStatus('Please enter a valid API key');
+      setSaveStatus('Paste a key first');
       return;
     }
     try {
-      await invoke('save_api_key', { key: apiKeyInput.trim() });
-      setSaveStatus('API key saved! ✓');
+      const key = apiKeyInput.trim();
+      // Groq keys start with gsk_; anything else is treated as a Google AI Studio key.
+      await invoke(key.startsWith('gsk_') ? 'save_api_key' : 'save_google_api_key', { key });
+      setSaveStatus('Saved! You can talk now.');
       setTimeout(() => {
         setSaveStatus(null);
         setViewState('recording');
       }, 900);
     } catch (err) {
-      setSaveStatus(`Failed to save: ${err}`);
+      setSaveStatus(`Couldn't save that: ${err}`);
     }
   };
 
@@ -368,36 +373,36 @@ export default function App() {
     >
       <motion.div
         tabIndex={-1}
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.12, ease: 'easeOut' }}
-        style={{ borderRadius: isPushToTalk ? '9999px' : '16px' }}
+        initial={{ opacity: 0, scale: 0.92 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ type: 'spring', stiffness: 480, damping: 24 }}
+        style={{ borderRadius: isPushToTalk ? '9999px' : '30px' }}
         className={`skeuo-capsule-card text-white relative overflow-hidden outline-none focus:outline-none border-0 shadow-none ${
           isPushToTalk
             ? 'w-full h-full !rounded-full p-0 m-0 flex flex-row items-center justify-center'
-            : 'w-full h-full p-3.5 rounded-2xl flex flex-col justify-between transition-all duration-150'
+            : 'w-full h-full p-4 rounded-[30px] flex flex-col justify-between'
         }`}
       >
 
         {/* Top Header Navigation (Interactive Mode Only) */}
         {!isPushToTalk && (
-          <div className="flex items-center justify-between text-zinc-400 shrink-0 pb-1 border-b border-white/5">
+          <div className="flex items-center justify-between text-zinc-400 shrink-0 pb-1">
             <div className="flex items-center gap-2">
-              <img src="/logo.png" alt="Rusper" className="w-5 h-5 rounded-md object-contain border border-white/10" />
-              <span className="font-display italic text-2xl text-white font-normal tracking-wide">
-                Rusper
+              <img src="/logo.png" alt="" className="w-6 h-6 rounded-full object-contain border border-white/10" />
+              <span className="font-brand text-[22px] text-white leading-none">
+                rusper<span className="text-emerald-400">.</span>
               </span>
             </div>
             <button
               onClick={() => setViewState(viewState === 'settings' ? 'recording' : 'settings')}
-              title="Configure Settings"
-              className="font-ui text-xs text-zinc-400 hover:text-white transition cursor-pointer font-medium flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/5"
+              title="Settings"
+              aria-label="Settings"
+              className="group w-8 h-8 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer rounded-full bg-white/[0.05] hover:bg-white/10"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <svg className="transition-transform duration-300 group-hover:rotate-[40deg]" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="3"></circle>
                 <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
               </svg>
-              <span>Settings</span>
             </button>
           </div>
         )}
@@ -406,10 +411,11 @@ export default function App() {
         <AnimatePresence>
           {toast && !isPushToTalk && (
             <motion.div
-              initial={{ opacity: 0, y: -6 }}
-              animate={{ opacity: 1, y: 0 }}
+              initial={{ opacity: 0, y: -10, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -6 }}
-              className={`p-2 rounded-xl text-[11px] font-ui font-medium flex items-center justify-between border ${
+              transition={{ type: 'spring', stiffness: 520, damping: 26 }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-ui font-extrabold flex items-center justify-between border ${
                 toast.type === 'warning'
                   ? 'bg-amber-950/95 border-amber-600/70 text-amber-200'
                   : toast.type === 'success'
@@ -418,7 +424,7 @@ export default function App() {
               }`}
             >
               <span>{toast.message}</span>
-              <button onClick={() => setToast(null)} className="ml-2 font-bold opacity-70 hover:opacity-100 cursor-pointer">✕</button>
+              <button onClick={() => setToast(null)} aria-label="Dismiss" className="ml-2 font-extrabold opacity-70 hover:opacity-100 hover:rotate-90 cursor-pointer">✕</button>
             </motion.div>
           )}
         </AnimatePresence>
@@ -428,10 +434,10 @@ export default function App() {
           {viewState === 'recording' && (
             <motion.div
               key="recording"
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
+              initial={{ opacity: 0, scale: 0.9, y: 4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.1, ease: 'easeOut' }}
+              transition={{ type: 'spring', stiffness: 520, damping: 26 }}
               className={`flex ${isPushToTalk ? 'items-center justify-center w-full h-full' : 'flex-col justify-center flex-1 gap-1.5'}`}
             >
               {isPushToTalk ? (
@@ -454,14 +460,14 @@ export default function App() {
                   </div>
                   <button
                     onClick={handleStopRecording}
-                    title="Done & Transcribe (Enter)"
-                    className="skeuo-raised-btn text-xs font-ui font-semibold px-4 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer select-none text-zinc-950 shrink-0"
+                    title="Done (Enter)"
+                    className="skeuo-raised-btn anim-breathe text-[14px] font-ui font-extrabold px-5 py-2.5 rounded-full flex items-center gap-1.5 cursor-pointer select-none text-zinc-950 shrink-0"
                   >
                     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                       <polyline points="20 6 9 17 4 12"></polyline>
                     </svg>
                     <span>Done</span>
-                    <span className="font-code text-[10px] opacity-60 font-bold ml-0.5">[↵]</span>
+                    <kbd className="text-[11px] opacity-60 ml-0.5">↵</kbd>
                   </button>
                 </div>
               )}
@@ -472,19 +478,19 @@ export default function App() {
           {viewState === 'processing' && (
             <motion.div
               key="processing"
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
+              initial={{ opacity: 0, scale: 0.9, y: 4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.1, ease: 'easeOut' }}
+              transition={{ type: 'spring', stiffness: 520, damping: 26 }}
               className={`flex items-center justify-center gap-2.5 overflow-hidden ${
-                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-xl px-4 my-auto'
+                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-[20px] px-4 my-auto'
               }`}
             >
               <div className="relative w-4 h-4 flex items-center justify-center shrink-0">
-                <div className="absolute inset-0 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+                <div className="absolute inset-0 border-[3px] border-white/20 border-t-white rounded-full animate-spin" />
               </div>
-              <span className="font-ui font-medium text-white tracking-wide text-xs truncate">
-                {hudMode === 'smart_edit' ? 'Smart Editing...' : 'Transcribing...'}
+              <span className="font-ui font-extrabold text-white text-[14px] truncate">
+                {hudMode === 'smart_edit' ? 'Editing…' : 'Got it…'}
               </span>
             </motion.div>
           )}
@@ -493,20 +499,20 @@ export default function App() {
           {viewState === 'writing' && (
             <motion.div
               key="writing"
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
+              initial={{ opacity: 0, scale: 0.9, y: 4 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.1, ease: 'easeOut' }}
+              transition={{ type: 'spring', stiffness: 520, damping: 26 }}
               className={`flex items-center justify-center gap-2.5 overflow-hidden ${
-                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-xl px-4 my-auto'
+                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-[20px] px-4 my-auto'
               }`}
             >
               {/* Same spinner as "Transcribing...": the loader stays up until the last text lands */}
               <div className="relative w-4 h-4 flex items-center justify-center shrink-0">
-                <div className="absolute inset-0 border-2 border-white/20 border-t-emerald-400 rounded-full animate-spin" />
+                <div className="absolute inset-0 border-[3px] border-white/20 border-t-emerald-400 rounded-full animate-spin" />
               </div>
-              <span className="font-ui font-medium text-white tracking-wide text-xs truncate">
-                {hudMode === 'smart_edit' ? 'Smart Editing...' : 'Writing...'}
+              <span className="font-ui font-extrabold text-white text-[14px] truncate">
+                {hudMode === 'smart_edit' ? 'Editing…' : 'Writing…'}
               </span>
             </motion.div>
           )}
@@ -515,16 +521,16 @@ export default function App() {
           {viewState === 'moved' && (
             <motion.div
               key="moved"
-              initial={{ opacity: 0, scale: 0.96 }}
+              initial={{ opacity: 0, scale: 0.85 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.12, ease: 'easeOut' }}
-              title="You switched windows, so the rest of the text was copied to your clipboard"
-              className={`flex items-center justify-center gap-1.5 overflow-hidden text-amber-300 font-ui text-[11px] font-medium select-none ${
-                isPushToTalk ? 'flex-1 h-full rounded-full px-2' : 'h-14 rounded-xl px-4 my-auto'
+              transition={{ type: 'spring', stiffness: 520, damping: 26 }}
+              title="You switched windows, so the rest is on your clipboard"
+              className={`flex items-center justify-center gap-1.5 overflow-hidden text-amber-300 font-ui text-xs font-bold select-none ${
+                isPushToTalk ? 'flex-1 h-full rounded-full px-2' : 'h-14 rounded-[20px] px-4 my-auto'
               }`}
             >
-              <span className="truncate">Rest copied</span>
+              <span className="truncate">Rest is copied</span>
             </motion.div>
           )}
 
@@ -532,18 +538,18 @@ export default function App() {
           {viewState === 'injected' && (
             <motion.div
               key="injected"
-              initial={{ opacity: 0, scale: 0.96 }}
+              initial={{ opacity: 0, scale: 0.85 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.12, ease: 'easeOut' }}
-              className={`flex items-center justify-center gap-1.5 overflow-hidden text-emerald-400 font-ui text-xs font-semibold select-none ${
-                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-xl px-4 my-auto'
+              transition={{ type: 'spring', stiffness: 520, damping: 26 }}
+              className={`flex items-center justify-center gap-1.5 overflow-hidden text-emerald-400 font-ui text-[13px] font-extrabold select-none ${
+                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-[20px] px-4 my-auto'
               }`}
             >
               <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                 <polyline points="20 6 9 17 4 12"></polyline>
               </svg>
-              <span>Pasted ✓</span>
+              <span>Pasted!</span>
             </motion.div>
           )}
 
@@ -551,15 +557,15 @@ export default function App() {
           {viewState === 'no_speech' && (
             <motion.div
               key="no_speech"
-              initial={{ opacity: 0, scale: 0.96 }}
+              initial={{ opacity: 0, scale: 0.85 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.12, ease: 'easeOut' }}
-              className={`flex items-center justify-center gap-1.5 overflow-hidden text-amber-300 font-ui text-xs font-medium select-none ${
-                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-xl px-4 my-auto'
+              transition={{ type: 'spring', stiffness: 520, damping: 26 }}
+              className={`flex items-center justify-center gap-1.5 overflow-hidden text-amber-300 font-ui text-[13px] font-bold select-none ${
+                isPushToTalk ? 'flex-1 h-full rounded-full p-0' : 'h-14 rounded-[20px] px-4 my-auto'
               }`}
             >
-              <span>🔇 No speech detected</span>
+              <span>Didn't catch that</span>
             </motion.div>
           )}
 
@@ -567,38 +573,39 @@ export default function App() {
           {viewState === 'review' && (
             <motion.div
               key="review"
-              initial={{ opacity: 0, y: 4 }}
+              initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ type: 'spring', stiffness: 520, damping: 26 }}
               className="flex flex-col justify-between flex-1 gap-2 pt-0.5"
             >
-              <div className="skeuo-inner-socket px-3.5 py-2 rounded-xl text-xs text-zinc-100 max-h-24 overflow-y-auto break-words leading-relaxed font-code select-text">
+              <div className="skeuo-inner-socket px-4 py-2.5 rounded-[18px] text-[14px] font-bold text-zinc-100 max-h-24 overflow-y-auto break-words leading-snug select-text">
                 {resultText}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-0.5">
                 <button
                   onClick={handleRedoRecording}
-                  title="Discard & Re-record (R)"
-                  className="skeuo-raised-btn-dark font-ui text-xs px-2.5 py-1.5 rounded-lg cursor-pointer text-zinc-200 flex items-center gap-1 hover:text-white"
+                  title="Redo (R)"
+                  className="skeuo-raised-btn-dark font-ui text-[13px] px-2.5 py-1.5 rounded-full cursor-pointer text-zinc-200 flex items-center gap-1 hover:text-white"
                 >
-                  <span>🔁 Redo</span>
-                  <span className="font-code text-[10px] text-zinc-400 font-semibold">[R]</span>
+                  <span>Redo</span>
+                  <kbd className="text-[11px] text-zinc-400">R</kbd>
                 </button>
                 <button
                   onClick={handleCancelPopover}
-                  title="Cancel & Dismiss (Esc)"
-                  className="skeuo-raised-btn-dark font-ui text-xs px-2.5 py-1.5 rounded-lg cursor-pointer text-zinc-200 hover:text-white"
+                  title="Cancel (Esc)"
+                  className="skeuo-raised-btn-dark font-ui text-[13px] px-2.5 py-1.5 rounded-full cursor-pointer text-zinc-200 hover:text-white"
                 >
-                  ✕ Cancel <span className="font-code text-[10px] text-zinc-400">[Esc]</span>
+                  Cancel <kbd className="text-[11px] text-zinc-400">Esc</kbd>
                 </button>
                 <button
                   onClick={handleAcceptText}
-                  title="Paste transcription into active app (Enter)"
-                  className="skeuo-raised-btn font-ui text-xs font-bold px-3.5 py-1.5 rounded-lg cursor-pointer flex items-center gap-1 tracking-tight text-zinc-950"
+                  title="Paste (Enter)"
+                  className="skeuo-raised-btn font-ui text-[13px] font-extrabold px-3.5 py-1.5 rounded-full cursor-pointer flex items-center gap-1 tracking-tight text-zinc-950"
                 >
-                  <span>✓ Paste</span>
-                  <span className="font-code text-[10px] opacity-70 font-bold">[↵]</span>
+                  <span>Paste</span>
+                  <kbd className="text-[11px] opacity-60">↵</kbd>
                 </button>
               </div>
             </motion.div>
@@ -608,21 +615,22 @@ export default function App() {
           {viewState === 'settings' && (
             <motion.form
               key="settings"
-              initial={{ opacity: 0, y: 4 }}
+              initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ type: 'spring', stiffness: 520, damping: 26 }}
               onSubmit={handleSaveApiKey}
               className="flex flex-col gap-2 py-0.5"
             >
               <div className="flex items-center justify-between">
-                <label className="font-ui text-xs font-medium text-zinc-200">Groq API Key</label>
+                <label className="font-ui text-[14px] font-extrabold text-zinc-100">Paste your key</label>
                 <button
                   type="button"
-                  onClick={() => openExternalUrl('https://console.groq.com/keys')}
-                  className="font-ui text-[11px] text-zinc-400 hover:text-white underline cursor-pointer transition flex items-center gap-1"
-                  title="Open Groq Console in your default browser to generate a free API key"
+                  onClick={() => openExternalUrl('https://aistudio.google.com/apikey')}
+                  className="font-ui text-xs text-zinc-400 hover:text-white underline cursor-pointer transition flex items-center gap-1"
+                  title="Open Google AI Studio in your default browser to create an API key (a Groq gsk_ key also works)"
                 >
-                  Create / Get Key ↗
+                  Get one free ↗
                 </button>
               </div>
 
@@ -631,36 +639,36 @@ export default function App() {
                   type={showApiKey ? 'text' : 'password'}
                   value={apiKeyInput}
                   onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder="gsk_..."
-                  className="skeuo-sub-well w-full rounded-xl px-3 py-1.5 pr-8 text-xs text-white placeholder-zinc-500 focus:outline-none transition font-code"
+                  placeholder="AIza... (or a Groq gsk_ key)"
+                  className="skeuo-sub-well w-full rounded-full px-4 py-2 pr-14 text-[13px] text-white placeholder-zinc-500 focus:outline-none"
                 />
                 <button
                   type="button"
                   onClick={() => setShowApiKey(!showApiKey)}
-                  className="absolute right-2.5 text-zinc-400 hover:text-white text-xs cursor-pointer"
+                  className="absolute right-3 text-zinc-400 hover:text-white text-[11px] font-extrabold cursor-pointer"
                   title={showApiKey ? 'Hide Key' : 'Show Key'}
                 >
-                  {showApiKey ? '🙈' : '👁️'}
+                  {showApiKey ? 'Hide' : 'Show'}
                 </button>
               </div>
 
               {saveStatus && (
-                <span className="font-ui text-[11px] text-zinc-300 font-medium">{saveStatus}</span>
+                <span className="font-ui text-xs text-zinc-300 font-bold">{saveStatus}</span>
               )}
 
               <div className="flex items-center justify-end gap-2 mt-0.5">
                 <button
                   type="button"
                   onClick={() => setViewState('recording')}
-                  className="skeuo-raised-btn-dark font-ui text-xs px-3 py-1.5 rounded-lg text-zinc-300 cursor-pointer"
+                  className="skeuo-raised-btn-dark font-ui text-[13px] px-3 py-1.5 rounded-full text-zinc-300 cursor-pointer"
                 >
                   Back
                 </button>
                 <button
                   type="submit"
-                  className="skeuo-raised-btn font-ui text-xs font-semibold px-4 py-1.5 rounded-lg cursor-pointer transition text-zinc-950"
+                  className="skeuo-raised-btn font-ui text-[13px] font-extrabold px-4 py-1.5 rounded-full cursor-pointer transition text-zinc-950"
                 >
-                  Save Key
+                  Save
                 </button>
               </div>
             </motion.form>
