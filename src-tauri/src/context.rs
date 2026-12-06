@@ -157,7 +157,7 @@ pub fn classify_context(process_name: &str, window_title: &str) -> AppContextInf
             process_name: proc_lower,
             window_title: window_title.to_string(),
             app_category: "chat".to_string(),
-            context_summary: "Chat & Quick Messaging (Conversational, concise, punchy sentences)".to_string(),
+            context_summary: "Chat & Quick Messaging (Casual, conversational tone; keep all of the speaker's content)".to_string(),
         };
     }
 

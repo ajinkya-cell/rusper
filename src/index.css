@@ -1,9 +1,40 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:ital,wght@0,100..800;1,100..800&display=swap');
+/* Rusper look: chunky, round, bouncy, warm. Colours are unchanged from the
+   original palette (near-black glass, white as the loud colour, zinc text,
+   emerald for "good", amber for "heads up"). Only type, shape and motion moved. */
+@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800;900&display=swap');
+@import url('https://api.fontshare.com/v2/css?f[]=pally@700&display=swap');
 @import "tailwindcss";
 
-html, body, #root, main {
-  width: 100vw;
-  height: 100vh;
+@theme {
+  /* Every Tailwind `transition` springs by default. */
+  --default-transition-duration: 220ms;
+  --default-transition-timing-function: cubic-bezier(.34, 1.56, .64, 1);
+}
+
+:root {
+  --font-round: ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-brand: 'Pally', var(--font-round);
+  /* Overshoots a little, then settles: things arriving and reacting. */
+  --spring: cubic-bezier(.34, 1.56, .64, 1);
+  /* Fast start, soft landing: things leaving and sliding. */
+  --ease: cubic-bezier(.22, 1, .36, 1);
+  --radius: 26px;
+}
+
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* Scoped strictly to the floating HUD capsule overlay window */
+.hud-capsule-root {
+  width: 100%;
+  height: 100%;
+  position: fixed;
+  inset: 0;
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -11,85 +42,104 @@ html, body, #root, main {
   background-color: transparent !important;
 }
 
+body:has(.hud-capsule-root),
+html:has(.hud-capsule-root) {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
 @layer base {
-  :root {
-    --font-display: 'Instrument Serif', Georgia, serif;
-    --font-ui: 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    --font-code: 'JetBrains Mono', monospace;
-  }
-
-  h1, h2 {
-    font-family: 'Instrument Serif', Georgia, serif;
-    letter-spacing: -0.01em;
-    font-weight: 400;
-  }
-
-  h3, h4, h5, h6 {
-    font-family: 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    letter-spacing: -0.015em;
-  }
-
-  p, span, label, input, textarea, select, small, ul, li, code, kbd {
-    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
-  }
-
   * {
-    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    font-family: var(--font-round);
     box-sizing: border-box;
   }
 
-  html, body, #root, main {
-    width: 100%;
-    height: 100%;
-    margin: 0;
-    padding: 0;
-    overflow: hidden;
-    background: transparent !important;
-    background-color: transparent !important;
-    outline: none !important;
-    outline-width: 0 !important;
+  html, body, #root {
+    font-weight: 700;
     border: none !important;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-round);
+    font-weight: 900;
+    letter-spacing: -0.03em;
+  }
+
+  /* Every button reacts: lifts on hover, squishes on press. */
+  button {
+    transition:
+      scale .22s var(--spring),
+      translate .22s var(--spring),
+      rotate .25s var(--spring),
+      background-color .2s var(--ease),
+      color .2s var(--ease),
+      border-color .2s var(--ease),
+      opacity .2s var(--ease),
+      box-shadow .25s var(--ease);
+  }
+
+  button:not(:disabled):active {
+    scale: .94;
+  }
+
+  kbd {
+    font-family: var(--font-round);
+    font-weight: 900;
+  }
 }
 
-html, body, #root, main, div, button, input, textarea, a, svg,
-*:focus, *:focus-visible, *:focus-within, *:active,
-main:focus, main:focus-visible, body:focus, html:focus {
-  outline: 0 !important;
-  outline-width: 0 !important;
-  outline-style: none !important;
-  outline-color: transparent !important;
-  -webkit-tap-highlight-color: transparent !important;
-  -webkit-focus-ring-color: transparent !important;
+/* No focus ring for mouse clicks, a clear one for the keyboard. */
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 3px solid rgba(255, 255, 255, 0.35);
+  outline-offset: 2px;
+}
+* {
+  -webkit-tap-highlight-color: transparent;
 }
 
-/* Typography Hierarchy Utilities */
+/* Type */
 .font-display {
-  font-family: 'Instrument Serif', Georgia, serif !important;
-  letter-spacing: -0.01em;
+  font-family: var(--font-round) !important;
+  font-weight: 900;
+  letter-spacing: -0.03em;
 }
 
 .font-ui {
-  font-family: 'DM Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+  font-family: var(--font-round) !important;
 }
 
+/* Numbers, keys and code-ish values: still rounded, just evenly spaced. */
 .font-code {
-  font-family: 'JetBrains Mono', monospace !important;
+  font-family: var(--font-round) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.font-brand {
+  font-family: var(--font-brand) !important;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+/* Tiny uppercase labels: heavy and loosely spaced. */
+.shout {
+  font-size: 11px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
 }
 
 /* Backward-compatible classes */
-.font-article-heading, .font-heading {
-  font-family: 'DM Sans', system-ui, -apple-system, sans-serif !important;
-}
-
-.font-article-body, .font-body-mono {
-  font-family: 'JetBrains Mono', monospace !important;
+.font-article-heading, .font-heading, .font-article-body, .font-body-mono {
+  font-family: var(--font-round) !important;
 }
 
 @layer utilities {
-  /* Floating Overlay Capsule Card (Maintained for pop-up HUD compatibility) */
+  /* Floating overlay card */
   .skeuo-capsule-card {
     position: relative;
     background-color: #0d0d10;
@@ -97,15 +147,13 @@ main:focus, main:focus-visible, body:focus, html:focus {
     box-shadow: none !important;
   }
 
-  /* Apple Translucent Materials & Depth Hierarchy */
+  /* Surfaces: page → tray → card */
   .apple-sidebar {
     background: rgba(18, 18, 22, 0.7);
     backdrop-filter: blur(32px) saturate(180%);
     -webkit-backdrop-filter: blur(32px) saturate(180%);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow:
-      0 1px 0 0 rgba(255, 255, 255, 0.08) inset,
-      0 20px 40px -15px rgba(0, 0, 0, 0.7);
+    box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.08) inset;
   }
 
   .apple-main-canvas {
@@ -113,17 +161,12 @@ main:focus, main:focus-visible, body:focus, html:focus {
     backdrop-filter: blur(32px) saturate(180%);
     -webkit-backdrop-filter: blur(32px) saturate(180%);
     border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow:
-      0 1px 0 0 rgba(255, 255, 255, 0.08) inset,
-      0 24px 48px -12px rgba(0, 0, 0, 0.8);
+    box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.08) inset;
   }
 
   .apple-grouped-card {
     background: rgba(255, 255, 255, 0.025);
     border: 1px solid rgba(255, 255, 255, 0.06);
-    box-shadow:
-      0 1px 0 0 rgba(255, 255, 255, 0.04) inset,
-      0 4px 12px rgba(0, 0, 0, 0.3);
   }
 
   .apple-sub-well {
@@ -131,55 +174,66 @@ main:focus, main:focus-visible, body:focus, html:focus {
     border: 1px solid rgba(255, 255, 255, 0.06);
   }
 
-  /* Apple Form Inputs */
+  /* Inputs: a 2px edge that brightens on focus while the field lifts a shade. */
   .apple-input {
     background: rgba(0, 0, 0, 0.4);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    transition: all 0.15s ease-out;
+    border: 2px solid rgba(255, 255, 255, 0.08);
+    font-weight: 700;
+    transition: border-color .2s var(--ease), background-color .2s var(--ease);
   }
 
   .apple-input:focus {
-    border-color: rgba(255, 255, 255, 0.25);
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.15);
+    border-color: rgba(255, 255, 255, 0.35);
     background: rgba(0, 0, 0, 0.6);
   }
 
-  /* Apple Primary & Secondary Buttons */
+  /* Primary: the one loud button. White pill that glows from underneath. */
   .apple-btn-primary {
     background: #ffffff;
     color: #09090b;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 2px 8px rgba(255, 255, 255, 0.15);
-    transition: all 0.12s cubic-bezier(0.2, 0, 0, 1);
+    font-weight: 800;
+    border-radius: 9999px;
+    box-shadow: 0 12px 30px -10px rgba(255, 255, 255, 0.45);
   }
 
-  .apple-btn-primary:hover {
+  .apple-btn-primary:not(:disabled):hover {
     background: #f4f4f5;
+    translate: 0 -2px;
   }
 
-  .apple-btn-primary:active {
-    transform: scale(0.975);
+  .apple-btn-primary:not(:disabled):active {
     background: #e4e4e7;
   }
 
+  /* Secondary: a quiet pill on the tray. */
   .apple-btn-secondary {
     background: rgba(255, 255, 255, 0.05);
     color: #f4f4f5;
+    font-weight: 800;
+    border-radius: 9999px;
     border: 1px solid rgba(255, 255, 255, 0.08);
-    box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.03) inset;
-    transition: all 0.12s cubic-bezier(0.2, 0, 0, 1);
   }
 
-  .apple-btn-secondary:hover {
+  .apple-btn-secondary:not(:disabled):hover {
     background: rgba(255, 255, 255, 0.09);
     border-color: rgba(255, 255, 255, 0.14);
+    translate: 0 -2px;
   }
 
-  .apple-btn-secondary:active {
-    transform: scale(0.975);
+  .apple-btn-secondary:not(:disabled):active {
     background: rgba(255, 255, 255, 0.04);
   }
 
-  /* Legacy fallback support */
+  /* Big clickable cards lift on hover and only squish a little. */
+  .lift:not(:disabled):hover {
+    translate: 0 -3px;
+    box-shadow: 0 14px 30px -18px rgba(0, 0, 0, 0.9);
+  }
+  .press-soft:not(:disabled):active {
+    scale: .97;
+  }
+
+  /* HUD and legacy surfaces */
   .skeuo-dashboard-card, .skeuo-bevel-card {
     background: rgba(18, 18, 22, 0.7);
     border: 1px solid rgba(255, 255, 255, 0.08);
@@ -190,15 +244,31 @@ main:focus, main:focus-visible, body:focus, html:focus {
   }
   .skeuo-sub-well {
     background: rgba(0, 0, 0, 0.4);
-    border: 1px solid rgba(255, 255, 255, 0.06);
+    border: 2px solid rgba(255, 255, 255, 0.06);
+  }
+  .skeuo-sub-well:focus {
+    border-color: rgba(255, 255, 255, 0.3);
   }
   .skeuo-raised-btn, .skeuo-inject-btn {
     background: #ffffff;
     color: #09090b;
+    font-weight: 800;
+    box-shadow: 0 10px 24px -10px rgba(255, 255, 255, 0.5);
+  }
+  .skeuo-raised-btn:hover, .skeuo-inject-btn:hover {
+    translate: 0 -2px;
+  }
+  .skeuo-raised-btn-dark {
+    background: rgba(255, 255, 255, 0.06);
+    font-weight: 800;
+  }
+  .skeuo-raised-btn-dark:hover {
+    background: rgba(255, 255, 255, 0.1);
+    translate: 0 -2px;
   }
 }
 
-/* Apple-style Minimal Scrollbars */
+/* Minimal rounded scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -215,4 +285,118 @@ main:focus, main:focus-visible, body:focus, html:focus {
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.24);
+}
+
+/* Smart Edit badge and quick-instruction chips */
+.smart-edit-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.7);
+  padding: 6px 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.smart-edit-label {
+  font-weight: 900;
+  color: #38bdf8;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.smart-edit-preview {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.85);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
+}
+
+.transform-chip {
+  font-size: 13px;
+  font-weight: 800;
+  padding: 6px 14px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.85);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.transform-chip:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  translate: 0 -2px;
+}
+
+/* Keyframes library */
+@keyframes pop {
+  from { opacity: 0; transform: translateY(10px) scale(.96); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes rise {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes breathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.0), 0 12px 30px -10px rgba(255, 255, 255, 0.35); }
+  50% { box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.06), 0 12px 34px -8px rgba(255, 255, 255, 0.5); }
+}
+@keyframes ripple {
+  from { transform: scale(1); opacity: .55; }
+  to { transform: scale(2.6); opacity: 0; }
+}
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .25; }
+}
+@keyframes spin-slow {
+  to { transform: rotate(360deg); }
+}
+
+.anim-pop { animation: pop .45s var(--spring) both; }
+.anim-rise { animation: rise .5s var(--spring) both; }
+.anim-breathe { animation: breathe 3.2s ease-in-out infinite; }
+.anim-float { animation: float 4s ease-in-out infinite; }
+.anim-blink { animation: blink 1.1s ease-in-out infinite; }
+.anim-spin-slow { animation: spin-slow 14s linear infinite; }
+
+/* The record light: a dot with a soft ring rippling out of it. */
+.rec-dot {
+  position: relative;
+  display: inline-flex;
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  background: #ef4444;
+}
+.rec-dot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: #f87171;
+  animation: ripple 1.4s var(--ease) infinite;
+}
+
+/* Be kind to people who asked for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
 }

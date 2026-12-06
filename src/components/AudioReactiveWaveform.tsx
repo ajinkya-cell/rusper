@@ -88,27 +88,24 @@ export default function AudioReactiveWaveform({
       {/* Optional Live Recording Status Dot & Timer */}
       {showTimer && (
         <div className="flex items-center gap-1.5 shrink-0 z-10 select-none pr-1">
-          <span className="relative flex h-2 w-2">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
-          </span>
-          <span className="font-code text-xs font-semibold tracking-wider text-white/90">
+          <span className="rec-dot" aria-hidden="true" />
+          <span className="font-code text-[14px] font-black text-white/90">
             {formatTime(durationSeconds)}
           </span>
         </div>
       )}
 
       {/* Reactive Bars Array */}
-      <div className={`flex items-center justify-center gap-[3px] z-10 w-full h-full`}>
+      <div className={`flex items-center justify-center ${compact ? 'gap-[3px]' : 'gap-[4px]'} z-10 w-full h-full`}>
         {barHeights.map((heightNorm, i) => {
           const maxHeight = compact ? 22 : 38;
-          const minHeight = compact ? 4 : 8;
+          const minHeight = compact ? 5 : 8;
           const barHeightPx = Math.max(minHeight, Math.min(maxHeight, Math.round(heightNorm * maxHeight)));
 
           return (
             <motion.div
               key={i}
-              className="block shrink-0 rounded-full w-[3.5px]"
+              className={`block shrink-0 rounded-full ${compact ? 'w-[4px]' : 'w-[5px]'}`}
               style={{
                 height: `${barHeightPx}px`,
                 background: '#ffffff',
