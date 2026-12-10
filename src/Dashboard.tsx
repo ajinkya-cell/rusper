@@ -96,7 +96,12 @@ const PRESET_SHORTCUTS = [
   'Ctrl + Shift + Space',
   'Alt + Space',
   'Ctrl + Alt + S',
+  'Numpad Enter',
+  'Numpad .',
 ];
+
+/** Numpad keys use a keyboard hook in Rust: no modifiers, and they stop typing while they're the talk key. */
+const isNumpadKey = (key: string) => key.startsWith('Numpad');
 
 const PROMPT_PRESETS = [
   {
@@ -400,19 +405,23 @@ export default function Dashboard() {
       setHotkeySaveStatus(`Talk key: ${shortcut}`);
     } catch (err) {
       setHotkeySaveStatus(`That key didn't stick: ${err}`);
+      setTimeout(() => setHotkeySaveStatus(null), 7000);
+      return;
     }
     setTimeout(() => setHotkeySaveStatus(null), 3500);
   };
 
   const handleSaveCustomShortcut = async () => {
     let shortcut = customKey;
-    if (customModifier !== 'None') shortcut = `${customModifier} + ${customKey}`;
+    if (customModifier !== 'None' && !isNumpadKey(customKey)) shortcut = `${customModifier} + ${customKey}`;
     try {
       await invoke('register_hotkey', { hotkey: shortcut, shortcut });
       setSelectedShortcut(shortcut);
       setHotkeySaveStatus(`Talk key: ${shortcut}`);
     } catch (err) {
       setHotkeySaveStatus(`That key didn't stick: ${err}`);
+      setTimeout(() => setHotkeySaveStatus(null), 7000);
+      return;
     }
     setTimeout(() => setHotkeySaveStatus(null), 3500);
   };
@@ -1460,6 +1469,11 @@ export default function Dashboard() {
                         </button>
                       ))}
                     </div>
+                    {isNumpadKey(selectedShortcut) && (
+                      <p className="font-ui text-[12px] text-zinc-400 px-1">
+                        While {selectedShortcut} is your talk key, it won't type anything. The main Enter and Delete keys keep working.
+                      </p>
+                    )}
                   </div>
 
                   {/* Custom Shortcut Builder */}
@@ -1467,7 +1481,8 @@ export default function Dashboard() {
                     <label className="font-ui text-[13px] font-extrabold text-zinc-300">Make your own</label>
                     <div className="flex items-center gap-2">
                       <select
-                        value={customModifier}
+                        value={isNumpadKey(customKey) ? 'None' : customModifier}
+                        disabled={isNumpadKey(customKey)}
                         onChange={(e) => setCustomModifier(e.target.value)}
                         className="apple-input rounded-full px-3 py-1.5 text-[13px] text-white font-code cursor-pointer bg-[#0c0c10]"
                       >
@@ -1512,6 +1527,8 @@ export default function Dashboard() {
                         <option value="PageUp">PageUp</option>
                         <option value="PageDown">PageDown</option>
                         <option value="CapsLock">CapsLock</option>
+                        <option value="Numpad Enter">Numpad Enter</option>
+                        <option value="Numpad .">Numpad .</option>
                       </select>
                       <button
                         onClick={handleSaveCustomShortcut}

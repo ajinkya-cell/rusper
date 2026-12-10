@@ -152,7 +152,8 @@ pub fn push_live_audio(samples: Vec<i16>) {
 
 /// Opens a live transcription session. Call before the recorder starts so no
 /// audio is missed; audio is queued until the WebSocket is ready.
-pub fn begin_live_session(api_key: String, context_aware: bool) {
+pub fn begin_live_session(app: tauri::AppHandle, api_key: String, context_aware: bool) {
+    let ui_session = crate::current_session_id();
     let id = LIVE_SESSION_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let (audio_tx, audio_rx) = mpsc::unbounded_channel();
     let (result_tx, result_rx) = oneshot::channel();
@@ -169,7 +170,7 @@ pub fn begin_live_session(api_key: String, context_aware: bool) {
         // foreground window is still the target). Done here, off the recorder's path.
         let category = context_aware.then(|| crate::context::get_active_app_context().app_category);
         let vocabulary = vocabulary_terms(category.as_deref());
-        let outcome = run_live_session(&api_key, &vocabulary, audio_rx).await;
+        let outcome = run_live_session(&api_key, &vocabulary, audio_rx, Some((app, ui_session))).await;
         if let Err(err) = &outcome {
             eprintln!("Gemini live session {} failed: {}", id, err);
         }
@@ -279,11 +280,24 @@ pub fn parse_live_message(raw: &str) -> LiveUpdate {
     update
 }
 
+/// Live words for the review card: what's settled so far plus the current guess.
+fn live_text(transcript: &str, interim: &str) -> String {
+    let joined = match (transcript.trim(), interim.trim()) {
+        (t, "") => t.to_string(),
+        ("", i) => i.to_string(),
+        (t, i) => format!("{} {}", t, i),
+    };
+    crate::groq::normalize_app_spelling(&joined)
+}
+
+/// `show_words`: where to send live words as they arrive (the HUD and its session id).
 async fn run_live_session(
     api_key: &str,
     vocabulary: &[String],
     mut audio_rx: mpsc::UnboundedReceiver<Vec<i16>>,
+    show_words: Option<(tauri::AppHandle, u64)>,
 ) -> Result<String, String> {
+    use tauri::Emitter;
     let url = format!("{}?key={}", LIVE_URL, api_key);
     let (ws, _) = tokio::time::timeout(LIVE_CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url.as_str()))
         .await
@@ -342,11 +356,20 @@ async fn run_live_session(
                 if let Some(err) = update.error {
                     return Err(format!("live API error: {}", err));
                 }
+                let changed = update.transcript.is_some() || update.interim.is_some();
                 if let Some(text) = update.transcript {
                     transcript = text;
+                    // The final text now covers what the guess was showing.
+                    interim.clear();
                 }
                 if let Some(text) = update.interim {
                     interim = text;
+                }
+                if let (true, Some((app, session))) = (changed, show_words.as_ref()) {
+                    let _ = app.emit(
+                        "live-transcript",
+                        json!({ "session": session, "text": live_text(&transcript, &interim) }),
+                    );
                 }
                 if update.turn_done && ended_at.is_some() {
                     let _ = sink.close().await;
@@ -566,6 +589,14 @@ mod tests {
     }
 
     #[test]
+    fn live_text_joins_settled_words_and_guess() {
+        assert_eq!(live_text("Hello there.", "how are"), "Hello there. how are");
+        assert_eq!(live_text("", "raspur is"), "Rusper is");
+        assert_eq!(live_text("Done.", ""), "Done.");
+        assert_eq!(live_text("", ""), "");
+    }
+
+    #[test]
     fn candidate_text_skips_thoughts() {
         let v = json!({ "candidates": [{ "content": { "parts": [
             { "text": "thinking...", "thought": true },
@@ -615,7 +646,7 @@ mod tests {
         let live = tokio::spawn({
             let key = key.clone();
             let vocab = vocab.clone();
-            async move { run_live_session(&key, &vocab, rx).await }
+            async move { run_live_session(&key, &vocab, rx, None).await }
         });
         // Feed audio at real-time pace, like the microphone does.
         for chunk in samples.chunks(LIVE_CHUNK_SAMPLES) {

@@ -17,6 +17,12 @@ interface UiStatePayload {
   hasSelection?: boolean;
   selectionPreview?: string;
   error?: string;
+  dictationMode?: 'interactive' | 'push_to_talk';
+}
+
+interface SessionText {
+  session: number;
+  text: string;
 }
 
 // Order of phases within one session; a lower phase never replaces a higher one.
@@ -43,7 +49,21 @@ export default function App() {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
-  const [dictationMode, setDictationMode] = useState<'interactive' | 'push_to_talk'>('interactive');
+  const [dictationMode, setDictationModeState] = useState<'interactive' | 'push_to_talk'>('interactive');
+  // Listeners read the mode from a ref so they are subscribed once, not on every mode change.
+  const dictationModeRef = useRef<'interactive' | 'push_to_talk'>('interactive');
+  const setDictationMode = useCallback((m: 'interactive' | 'push_to_talk') => {
+    dictationModeRef.current = m;
+    setDictationModeState(m);
+  }, []);
+  // Words heard so far while recording (review mode, Google key only).
+  const [liveText, setLiveText] = useState('');
+  // True while the AI's version is still streaming into the review card.
+  const [isStreaming, setIsStreaming] = useState(false);
+  // Sessions at or below this were cancelled; their late events are ignored.
+  const cancelledSessionRef = useRef(0);
+  const liveTextRef = useRef<HTMLDivElement | null>(null);
+  const reviewTextRef = useRef<HTMLDivElement | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'warning' | 'info' | 'success' } | null>(null);
   const [audioVolume, setAudioVolume] = useState<number>(0);
   const [recordingDuration, setRecordingDuration] = useState<number>(0);
@@ -89,9 +109,11 @@ export default function App() {
       } else {
         setResultText(clean);
       }
+      setIsStreaming(false);
       setViewState('review');
     } catch (err) {
       setResultText(`Error: ${err}`);
+      setIsStreaming(false);
       setViewState('review');
     }
   }, [showToast]);
@@ -161,12 +183,18 @@ export default function App() {
           }
         }
 
+        if (typeof p.session === 'number' && p.session <= cancelledSessionRef.current) return;
+        if (p.dictationMode === 'interactive' || p.dictationMode === 'push_to_talk') {
+          setDictationMode(p.dictationMode);
+        }
         if (p.mode) {
           setHudMode(p.mode);
         }
         if (p.state === 'recording') {
           setViewState('recording');
           setResultText('');
+          setLiveText('');
+          setIsStreaming(false);
         } else if (
           p.state === 'processing' ||
           p.state === 'writing' ||
@@ -178,15 +206,34 @@ export default function App() {
           setViewState(p.state);
         }
       }
+    });
 
-      invoke<string>('get_dictation_mode')
-        .then((m) => {
-          if (m === 'push_to_talk' || m === 'interactive') {
-            setDictationMode(m);
-            invoke('sync_window_size', { mode: m }).catch(() => {});
-          }
-        })
-        .catch(() => {});
+    // The Dashboard switched modes: Rust already ended the session and hid the HUD.
+    const unlistenModeChanged = listen<string>('dictation-mode-changed', (event) => {
+      if (event.payload === 'interactive' || event.payload === 'push_to_talk') {
+        setDictationMode(event.payload);
+      }
+      cancelledSessionRef.current = latestSessionRef.current;
+      setViewState('recording');
+      setResultText('');
+      setLiveText('');
+      setIsStreaming(false);
+    });
+
+    // Words as they are heard (review mode).
+    const unlistenLive = listen<SessionText>('live-transcript', (event) => {
+      const p = event.payload;
+      if (!p || p.session < latestSessionRef.current || p.session <= cancelledSessionRef.current) return;
+      setLiveText(p.text);
+    });
+
+    // The AI's version, streaming into the review card.
+    const unlistenReview = listen<SessionText>('review-stream', (event) => {
+      const p = event.payload;
+      if (!p || p.session < latestSessionRef.current || p.session <= cancelledSessionRef.current) return;
+      setResultText(p.text);
+      setIsStreaming(true);
+      setViewState('review');
     });
 
     const unlistenTranscript = listen<string>('transcription-result', (event) => {
@@ -197,11 +244,13 @@ export default function App() {
       } else {
         setResultText(clean);
       }
+      setIsStreaming(false);
       setViewState('review');
     });
 
     const unlistenTranscriptError = listen<string>('transcription-error', (event) => {
       setResultText(`Error: ${event.payload}`);
+      setIsStreaming(false);
       setViewState('review');
     });
 
@@ -215,7 +264,7 @@ export default function App() {
       try {
         const text = await invoke<string>('stop_recording_and_process');
         const clean = text ? text.trim() : '';
-        const currentMode = await invoke<string>('get_dictation_mode').catch(() => dictationMode);
+        const currentMode = dictationModeRef.current;
         if (currentMode === 'push_to_talk') {
           if (clean && clean !== '(No audio detected)' && clean !== '(No speech detected)') {
             setViewState('injected');
@@ -235,11 +284,12 @@ export default function App() {
           } else {
             setResultText(clean);
           }
+          setIsStreaming(false);
           setViewState('review');
         }
       } catch (err) {
         console.error('Auto-stop processing error:', err);
-        if (dictationMode === 'push_to_talk') {
+        if (dictationModeRef.current === 'push_to_talk') {
           invoke('cancel_popover').catch(() => {});
         } else {
           setResultText(`Error: ${err}`);
@@ -254,10 +304,22 @@ export default function App() {
       unlistenTranscriptError.then((fn) => fn());
       unlistenSilence.then((fn) => fn());
       unlistenMaxDuration.then((fn) => fn());
+      unlistenModeChanged.then((fn) => fn());
+      unlistenLive.then((fn) => fn());
+      unlistenReview.then((fn) => fn());
     };
-  }, [showToast, dictationMode]);
+  }, [showToast, setDictationMode]);
+
+  // Keep the newest words in view.
+  useEffect(() => {
+    liveTextRef.current?.scrollTo({ top: liveTextRef.current.scrollHeight });
+  }, [liveText]);
+  useEffect(() => {
+    if (isStreaming) reviewTextRef.current?.scrollTo({ top: reviewTextRef.current.scrollHeight });
+  }, [resultText, isStreaming]);
 
   const handleAcceptText = useCallback(async () => {
+    if (isStreaming) return;
     if (!resultText || resultText === '(No audio detected)' || resultText === '(No speech detected)') {
       showToast('Nothing to paste yet.', 'warning');
       return;
@@ -273,7 +335,7 @@ export default function App() {
     } catch (err) {
       console.error('Accept text error:', err);
     }
-  }, [resultText, showToast]);
+  }, [resultText, showToast, isStreaming]);
 
   // Recover from sleep / laptop lid close & reopen by forcing window redrawing
   useEffect(() => {
@@ -294,6 +356,8 @@ export default function App() {
 
   const handleRedoRecording = useCallback(async () => {
     setResultText('');
+    setLiveText('');
+    setIsStreaming(false);
     setViewState('recording');
     try {
       await invoke('start_recording');
@@ -303,6 +367,8 @@ export default function App() {
   }, []);
 
   const handleCancelPopover = useCallback(async () => {
+    cancelledSessionRef.current = latestSessionRef.current;
+    setIsStreaming(false);
     try {
       await invoke('cancel_popover');
     } catch (err) {
@@ -344,7 +410,7 @@ export default function App() {
       } else if (e.key === 'Escape') {
         e.preventDefault();
         handleCancelPopover();
-      } else if ((e.key === 'r' || e.key === 'R') && viewState === 'review' && !e.metaKey && !e.ctrlKey) {
+      } else if ((e.key === 'r' || e.key === 'R') && viewState === 'review' && !isStreaming && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         handleRedoRecording();
       }
@@ -352,7 +418,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [viewState, handleStopRecording, handleAcceptText, handleCancelPopover, handleRedoRecording]);
+  }, [viewState, isStreaming, handleStopRecording, handleAcceptText, handleCancelPopover, handleRedoRecording]);
 
   useEffect(() => {
     const handleFocus = () => {
@@ -449,6 +515,17 @@ export default function App() {
                   />
                 </div>
               ) : (
+                <>
+                {liveText && (
+                  <div
+                    ref={liveTextRef}
+                    aria-live="polite"
+                    className="anim-pop px-1 text-[14px] font-bold text-zinc-100 leading-snug max-h-[42px] overflow-y-auto break-words"
+                  >
+                    {liveText}
+                    <span className="anim-blink ml-0.5 text-emerald-400">▍</span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-3 w-full my-auto">
                   <div className="flex-1 flex items-center justify-center px-1 overflow-hidden">
                     <AudioReactiveWaveform
@@ -470,6 +547,7 @@ export default function App() {
                     <kbd className="text-[11px] opacity-60 ml-0.5">↵</kbd>
                   </button>
                 </div>
+                </>
               )}
             </motion.div>
           )}
@@ -579,15 +657,29 @@ export default function App() {
               transition={{ type: 'spring', stiffness: 520, damping: 26 }}
               className="flex flex-col justify-between flex-1 gap-2 pt-0.5"
             >
-              <div className="skeuo-inner-socket px-4 py-2.5 rounded-[18px] text-[14px] font-bold text-zinc-100 max-h-24 overflow-y-auto break-words leading-snug select-text">
+              <div
+                ref={reviewTextRef}
+                aria-live="polite"
+                className="skeuo-inner-socket px-4 py-2.5 rounded-[18px] text-[14px] font-bold text-zinc-100 max-h-24 overflow-y-auto break-words leading-snug select-text"
+              >
                 {resultText}
+                {isStreaming && <span className="anim-blink ml-0.5 text-emerald-400">▍</span>}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-0.5">
+                {isStreaming && (
+                  <span className="mr-auto flex items-center gap-1.5 text-[12px] font-extrabold text-zinc-400">
+                    <span className="relative w-3 h-3">
+                      <span className="absolute inset-0 border-2 border-white/20 border-t-emerald-400 rounded-full animate-spin" />
+                    </span>
+                    Tidying…
+                  </span>
+                )}
                 <button
                   onClick={handleRedoRecording}
+                  disabled={isStreaming}
                   title="Redo (R)"
-                  className="skeuo-raised-btn-dark font-ui text-[13px] px-2.5 py-1.5 rounded-full cursor-pointer text-zinc-200 flex items-center gap-1 hover:text-white"
+                  className="disabled:opacity-40 disabled:cursor-not-allowed skeuo-raised-btn-dark font-ui text-[13px] px-2.5 py-1.5 rounded-full cursor-pointer text-zinc-200 flex items-center gap-1 hover:text-white"
                 >
                   <span>Redo</span>
                   <kbd className="text-[11px] text-zinc-400">R</kbd>
@@ -601,8 +693,9 @@ export default function App() {
                 </button>
                 <button
                   onClick={handleAcceptText}
+                  disabled={isStreaming}
                   title="Paste (Enter)"
-                  className="skeuo-raised-btn font-ui text-[13px] font-extrabold px-3.5 py-1.5 rounded-full cursor-pointer flex items-center gap-1 tracking-tight text-zinc-950"
+                  className="disabled:opacity-40 disabled:cursor-not-allowed skeuo-raised-btn font-ui text-[13px] font-extrabold px-3.5 py-1.5 rounded-full cursor-pointer flex items-center gap-1 tracking-tight text-zinc-950"
                 >
                   <span>Paste</span>
                   <kbd className="text-[11px] opacity-60">↵</kbd>

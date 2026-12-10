@@ -5,7 +5,7 @@ use crate::parse_shortcut_str;
 use crate::state::AppState;
 use std::path::PathBuf;
 use std::sync::{atomic::Ordering, Mutex};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 static ACTIVE_RECORDER: Mutex<Option<AudioRecorder>> = Mutex::new(None);
@@ -193,24 +193,67 @@ pub async fn get_dictation_mode(state: State<'_, AppState>) -> Result<String, St
 }
 
 #[tauri::command]
-pub async fn set_dictation_mode(mode: String, state: State<'_, AppState>) -> Result<(), String> {
+pub async fn set_dictation_mode(app: AppHandle, mode: String, state: State<'_, AppState>) -> Result<(), String> {
     if mode != "interactive" && mode != "push_to_talk" {
         return Err("Invalid dictation mode".to_string());
     }
     save_mode_str(&mode);
-    if let Ok(mut guard) = state.dictation_mode.lock() {
-        *guard = mode;
+    let previous = state
+        .dictation_mode
+        .lock()
+        .map(|mut guard| std::mem::replace(&mut *guard, mode.clone()))
+        .unwrap_or_default();
+
+    // A session started in the old mode can't finish cleanly in the new one
+    // (review mode only hides on Paste/Esc), so end it and hide the HUD.
+    if previous != mode {
+        end_active_session(&state);
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.hide();
+        }
     }
+    let _ = sync_window_size(app.clone(), mode.clone()).await;
+    let _ = app.emit("dictation-mode-changed", mode);
     Ok(())
 }
 
-pub fn sync_all_registered_hotkeys(app: &AppHandle) {
+/// Stops any recording, drops the live transcription, restores the clipboard a
+/// Smart Edit borrowed, and makes late tasks of that session stand down.
+fn end_active_session(state: &AppState) {
+    crate::gemini::cancel_live_session();
+    if let Ok(mut guard) = ACTIVE_RECORDER.lock() {
+        if let Some(recorder) = guard.take() {
+            let _ = recorder.stop();
+        }
+    }
+    state.is_recording.store(false, Ordering::SeqCst);
+    let snapshot = state.smart_edit_clipboard_snapshot.lock().ok().and_then(|mut g| g.take());
+    crate::smart_edit::restore_clipboard(snapshot);
+    state.is_smart_edit.store(false, Ordering::SeqCst);
+    if let Ok(mut sel) = state.active_selected_text.lock() {
+        *sel = None;
+    }
+    crate::invalidate_session();
+    crate::reset_hotkey_state();
+}
+
+/// Registers the saved talk key. Numpad Enter / Numpad . use a keyboard hook
+/// (see `numpad_hotkey.rs`); everything else uses the global-shortcut plugin.
+pub fn sync_all_registered_hotkeys(app: &AppHandle) -> Result<(), String> {
     let _ = app.global_shortcut().unregister_all();
+    crate::reset_hotkey_state();
 
     let main_hk = get_saved_hotkey_str();
-    if let Some(main_sc) = parse_shortcut_str(&main_hk) {
-        let _ = app.global_shortcut().register(main_sc);
+    if let Some(numpad) = crate::numpad_hotkey::NumpadKey::parse(&main_hk) {
+        crate::numpad_hotkey::set_numpad_hotkey(app, Some(numpad));
+        return Ok(());
     }
+    crate::numpad_hotkey::set_numpad_hotkey(app, None);
+
+    let shortcut = parse_shortcut_str(&main_hk).ok_or_else(|| format!("'{}' isn't a key Rusper knows", main_hk))?;
+    app.global_shortcut()
+        .register(shortcut)
+        .map_err(|e| format!("{} is taken, probably by another app ({})", main_hk, e))
 }
 
 #[tauri::command]
@@ -227,11 +270,18 @@ pub async fn register_hotkey(
     let key_str = hotkey
         .or(shortcut)
         .ok_or_else(|| "No hotkey combination provided".to_string())?;
-    let _ = parse_shortcut_str(&key_str)
-        .ok_or_else(|| format!("Invalid shortcut combination: '{}'", key_str))?;
+    if crate::numpad_hotkey::NumpadKey::parse(&key_str).is_none() {
+        parse_shortcut_str(&key_str).ok_or_else(|| format!("'{}' isn't a key Rusper knows", key_str))?;
+    }
 
+    let previous = get_saved_hotkey_str();
     save_hotkey_str(&key_str);
-    sync_all_registered_hotkeys(&app);
+    if let Err(err) = sync_all_registered_hotkeys(&app) {
+        // Keep the old key working instead of leaving no hotkey at all.
+        save_hotkey_str(&previous);
+        let _ = sync_all_registered_hotkeys(&app);
+        return Err(err);
+    }
     Ok(())
 }
 
@@ -389,7 +439,11 @@ pub async fn start_recording(app_handle: AppHandle, state: State<'_, AppState>) 
     // transcript is (nearly) ready the moment recording stops. Opened before the
     // recorder so the first syllable reaches it too.
     if let Some(google_key) = crate::keys::ApiKeys::resolve(&state).google {
-        crate::gemini::begin_live_session(google_key, state.context_aware_enabled.load(Ordering::SeqCst));
+        crate::gemini::begin_live_session(
+            app_handle.clone(),
+            google_key,
+            state.context_aware_enabled.load(Ordering::SeqCst),
+        );
     }
 
     let (recorder, _) = match AudioRecorder::new(app_handle, dev_name) {
@@ -713,32 +767,132 @@ pub fn remember_transcription(state: &AppState, text: &str) {
     }
 }
 
+/// Review mode ("Tap & review"): stop, then stream the result into the review
+/// card as it is written. Returns the final text, which the card's Paste uses.
 #[tauri::command]
 pub async fn stop_recording_and_process(
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    let session_id = crate::current_session_id();
     let mut inputs = finish_recording(&state).await?;
 
     let final_transcript = if let Some(base_text) = inputs.selection.take() {
-        // Smart Edit Mode: User highlighted text and spoke a transform directive
-        run_smart_edit(&state, inputs, &base_text).await?
+        review_smart_edit(&app, session_id, &state, inputs, &base_text).await?
     } else {
-        // Normal Dictation Mode
         begin_plain_dictation(&state);
-
-        let raw_transcript = transcribe_audio(inputs.audio_path, &inputs.api_key, Some(&inputs.sys_prompt), inputs.context_info.as_ref())
-            .await
-            .map_err(|e| format!("Transcription failed: {:#}", e))?;
-
-        if is_meaningful_speech(&raw_transcript) {
-            raw_transcript
-        } else {
-            "(No audio detected)".to_string()
-        }
+        review_dictation(&app, session_id, &inputs).await?
     };
 
     remember_transcription(&state, &final_transcript);
     Ok(final_transcript)
+}
+
+/// Shows text in the review card while it's still being written.
+fn emit_review(app: &AppHandle, session_id: u64, text: &str) {
+    let _ = app.emit(
+        "review-stream",
+        serde_json::json!({ "session": session_id, "text": text.trim_start() }),
+    );
+}
+
+/// The model's finished text, cleaned exactly like the non-streaming path.
+fn clean_llm_output(full: &str, category: Option<&str>) -> String {
+    let sanitized = crate::groq::sanitize_refined_text(full);
+    crate::vocabulary::apply_vocabulary_replacements(&crate::groq::normalize_app_spelling(&sanitized), category)
+}
+
+/// Streams a cleanup into the review card (refreshed every ~40 ms) and returns
+/// the cleaned full text. Errors only if every model failed.
+async fn stream_into_review(
+    app: &AppHandle,
+    session_id: u64,
+    system: String,
+    user: String,
+    keys: &crate::keys::ApiKeys,
+    category: Option<&str>,
+) -> Result<String, String> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let keys = keys.clone();
+    let llm = async move {
+        let tx = tx;
+        crate::groq::stream_llm_with_fallback(&system, &user, &keys, &tx).await
+    };
+    let forward = async {
+        let mut shown = String::new();
+        let mut last_emit: Option<std::time::Instant> = None;
+        while let Some(delta) = rx.recv().await {
+            shown.push_str(&delta);
+            if last_emit.map_or(true, |t| t.elapsed() >= std::time::Duration::from_millis(40)) {
+                emit_review(app, session_id, &crate::groq::normalize_app_spelling(&shown));
+                last_emit = Some(std::time::Instant::now());
+            }
+        }
+    };
+    let (result, ()) = tokio::join!(llm, forward);
+    let (full, _model) = result?;
+    Ok(clean_llm_output(&full, category))
+}
+
+async fn review_dictation(app: &AppHandle, session_id: u64, inputs: &SessionInputs) -> Result<String, String> {
+    let context = inputs.context_info.as_ref();
+    let category = context.map(|c| c.app_category.as_str());
+    let raw = transcribe_audio(inputs.audio_path.clone(), &inputs.api_key, None, context)
+        .await
+        .map_err(|e| format!("Transcription failed: {:#}", e))?;
+    if !is_meaningful_speech(&raw) {
+        return Ok("(No audio detected)".to_string());
+    }
+    emit_review(app, session_id, &raw);
+
+    let prompt = inputs.sys_prompt.trim();
+    let already_clean = crate::prompts::is_smart_prompt(prompt)
+        && !matches!(category, Some("code") | Some("terminal"))
+        && crate::prompts::is_already_clean(&raw);
+    if prompt.is_empty() || already_clean {
+        return Ok(raw);
+    }
+
+    let (system, user) = crate::groq::build_dictation_messages(&raw, prompt, context);
+    match stream_into_review(app, session_id, system, user, &inputs.api_key, category).await {
+        Ok(text) if is_meaningful_speech(&text) => Ok(text),
+        // Every model failed or returned nothing: keep the user's words.
+        _ => Ok(raw),
+    }
+}
+
+async fn review_smart_edit(
+    app: &AppHandle,
+    session_id: u64,
+    state: &AppState,
+    inputs: SessionInputs,
+    base_text: &str,
+) -> Result<String, String> {
+    if let Ok(mut last_base) = state.last_base_text.lock() {
+        *last_base = Some(base_text.to_string());
+    }
+    state.is_smart_edit.store(true, Ordering::SeqCst);
+
+    let context = inputs.context_info.as_ref();
+    let instruction = transcribe_audio(inputs.audio_path.clone(), &inputs.api_key, None, context)
+        .await
+        .map_err(|e| format!("Instruction transcription failed: {:#}", e))?;
+    if !is_meaningful_speech(&instruction) {
+        crate::smart_edit::restore_clipboard(inputs.clipboard_snapshot);
+        return Ok("(No audio detected)".to_string());
+    }
+
+    let (system, user) = crate::groq::build_smart_edit_messages(base_text, &instruction, context);
+    let category = context.map(|c| c.app_category.as_str());
+    let edited = stream_into_review(app, session_id, system, user, &inputs.api_key, category)
+        .await
+        .map_err(|e| format!("Smart Edit transformation failed: {}", e))?;
+    if is_meaningful_speech(&edited) {
+        Ok(edited)
+    } else {
+        crate::smart_edit::restore_clipboard(inputs.clipboard_snapshot);
+        Ok(base_text.to_string())
+    }
 }
 
 pub fn get_saved_streaming_enabled() -> bool {
@@ -793,21 +947,7 @@ pub async fn accept_text(window: WebviewWindow, state: State<'_, AppState>) -> R
 
 #[tauri::command]
 pub async fn cancel_popover(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
-    crate::gemini::cancel_live_session();
-    if state.is_recording.load(Ordering::SeqCst) {
-        if let Ok(mut guard) = ACTIVE_RECORDER.lock() {
-            if let Some(recorder) = guard.take() {
-                let _ = recorder.stop();
-            }
-        }
-        state.is_recording.store(false, Ordering::SeqCst);
-    }
-    let snapshot = state.smart_edit_clipboard_snapshot.lock().ok().and_then(|mut g| g.take());
-    crate::smart_edit::restore_clipboard(snapshot);
-    state.is_smart_edit.store(false, Ordering::SeqCst);
-    if let Ok(mut sel) = state.active_selected_text.lock() {
-        *sel = None;
-    }
+    end_active_session(&state);
     window.hide().map_err(|e| e.to_string())
 }
 

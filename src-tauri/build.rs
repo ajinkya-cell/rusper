@@ -2,12 +2,28 @@ fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-changed=tauri.conf.json");
 
-    let windows = tauri_build::WindowsAttributes::new()
-        .window_icon_path("icons/icon.ico");
+    // tauri-build only gives the app binary its Windows manifest (Common Controls
+    // v6). Test binaries need it too, or they fail to start with
+    // STATUS_ENTRYPOINT_NOT_FOUND (TaskDialogIndirect). So the same manifest is
+    // embedded through the linker for every target instead.
+    let windows = tauri_build::WindowsAttributes::new_without_app_manifest().window_icon_path("icons/icon.ico");
 
-    tauri_build::try_build(
-        tauri_build::Attributes::new().windows_attributes(windows),
-    )
-    .expect("failed to run tauri-build");
+    tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+        .expect("failed to run tauri-build");
+
+    embed_windows_manifest();
 }
 
+fn embed_windows_manifest() {
+    let is_msvc = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    if !is_msvc {
+        return;
+    }
+    let manifest = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("windows-app-manifest.xml");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+    // Fail the build if the manifest is malformed instead of silently skipping it.
+    println!("cargo:rustc-link-arg=/WX");
+}

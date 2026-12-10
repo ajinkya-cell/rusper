@@ -176,7 +176,7 @@ pub fn normalize_app_spelling(raw: &str) -> String {
     }).to_string()
 }
 
-fn sanitize_refined_text(raw: &str) -> String {
+pub(crate) fn sanitize_refined_text(raw: &str) -> String {
     let mut text = raw.trim().to_string();
 
     // 1. If reasoning tags exist (<think>...</think>), strip them out
@@ -331,6 +331,18 @@ pub async fn refine_selection_edit(
     app_context: Option<&crate::context::AppContextInfo>,
 ) -> Result<String, String> {
     let vocab_category = app_context.map(|c| c.app_category.as_str());
+    let (system_instruction, user_payload) = build_smart_edit_messages(selected_text, instruction, app_context);
+    call_llm_with_fallback(&system_instruction, &user_payload, keys, vocab_category).await
+}
+
+/// Builds the (system, user) messages for a Smart Edit. Shared by the
+/// blocking and streaming paths so both send exactly the same prompt.
+pub fn build_smart_edit_messages(
+    selected_text: &str,
+    instruction: &str,
+    app_context: Option<&crate::context::AppContextInfo>,
+) -> (String, String) {
+    let vocab_category = app_context.map(|c| c.app_category.as_str());
     let vocab_list = crate::vocabulary::llm_term_list(&crate::vocabulary::resolve_active_vocabulary(vocab_category));
 
     let context_block = if let Some(ctx) = app_context {
@@ -363,7 +375,7 @@ pub async fn refine_selection_edit(
         instruction.trim()
     );
 
-    call_llm_with_fallback(&system_instruction, &user_payload, keys, vocab_category).await
+    (system_instruction, user_payload)
 }
 
 /// Builds the (system, user) messages for dictation cleanup. Shared by the

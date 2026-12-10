@@ -5,6 +5,7 @@ pub mod gemini;
 pub mod groq;
 pub mod injector;
 pub mod keys;
+pub mod numpad_hotkey;
 pub mod prompts;
 pub mod smart_edit;
 pub mod state;
@@ -38,6 +39,27 @@ const PHASE_WRITING: u8 = 3;
 const PHASE_DONE: u8 = 4;
 
 static RELEASE_INSTANT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether the talk key is currently held, to drop duplicate press/release events.
+static HOTKEY_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The last push-to-talk session whose release was handled.
+static RELEASED_SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// Forgets the held state, e.g. after the hotkey is re-registered.
+pub fn reset_hotkey_state() {
+    HOTKEY_DOWN.store(false, Ordering::SeqCst);
+}
+
+pub fn current_session_id() -> u64 {
+    RECORDING_SESSION_ID.load(Ordering::SeqCst)
+}
+
+/// Ends the current session from the outside (e.g. a mode switch): late tasks
+/// see a newer session id and leave the HUD alone.
+pub fn invalidate_session() {
+    RECORDING_SESSION_ID.fetch_add(1, Ordering::SeqCst);
+    SESSION_PHASE.store(PHASE_DONE, Ordering::SeqCst);
+}
 
 /// Records how long after the hotkey release a pipeline stage happened, to the
 /// dev console and `%APPDATA%\Rusper\latency.log`, so delays can be measured
@@ -76,10 +98,17 @@ fn begin_session() -> u64 {
 
 /// Emits `ui-state` tagged with the session, so the HUD can ignore stale events.
 fn emit_ui(app: &AppHandle, session_id: u64, ui_state: &str, is_smart: bool, extra: Option<serde_json::Value>) {
+    let dictation_mode = app
+        .state::<AppState>()
+        .dictation_mode
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| "interactive".to_string());
     let mut payload = serde_json::json!({
         "state": ui_state,
         "mode": if is_smart { "smart_edit" } else { "dictate" },
         "session": session_id,
+        "dictationMode": dictation_mode,
     });
     if let (Some(serde_json::Value::Object(extra)), Some(obj)) = (extra, payload.as_object_mut()) {
         obj.extend(extra);
@@ -387,10 +416,255 @@ pub fn parse_shortcut_str(s: &str) -> Option<Shortcut> {
         "numlock" | "num_lock" => Code::NumLock,
         "printscreen" | "print_screen" => Code::PrintScreen,
         "backquote" | "grave" | "`" | "~" => Code::Backquote,
-        _ => Code::KeyD,
+        _ => return None,
     };
 
     Some(Shortcut::new(if mods.is_empty() { None } else { Some(mods) }, code))
+}
+
+/// True when a hotkey edge is new: a press while up, or a release while down.
+/// The OS (and `global-hotkey`'s release polling) can report the same edge twice.
+pub(crate) fn is_new_edge(was_down: bool, pressed: bool) -> bool {
+    was_down != pressed
+}
+
+/// The talk key went down (`pressed`) or up. Shared by the global-shortcut
+/// plugin and the numpad keyboard hook.
+pub fn handle_hotkey(app: &AppHandle, pressed: bool) {
+    let was_down = HOTKEY_DOWN.swap(pressed, Ordering::SeqCst);
+    if !is_new_edge(was_down, pressed) {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let mode = {
+        state.dictation_mode.lock().map(|g| g.clone()).unwrap_or_else(|_| "interactive".to_string())
+    };
+
+    if pressed {
+        crate::injector::suppress_alt_menu_activation();
+
+        // Check if API key is configured
+        let has_api_key = keys::ApiKeys::resolve(&state).any();
+
+        if !has_api_key {
+            if let Some(dashboard_window) = app.get_webview_window("dashboard") {
+                let _ = dashboard_window.show();
+                let _ = dashboard_window.set_focus();
+            }
+            return;
+        }
+
+        let is_currently_recording = state.is_recording.load(Ordering::SeqCst);
+
+        if mode == "push_to_talk" {
+            if is_currently_recording {
+                // Ignore Windows keyboard auto-repeat while key is held down
+                return;
+            }
+
+            let session_id = begin_session();
+
+            // Mark recording active immediately to prevent key repeat bursts
+            state.is_recording.store(true, Ordering::SeqCst);
+            if let Ok(mut guard) = RECORDING_START_INSTANT.lock() {
+                *guard = Some(Instant::now());
+            }
+
+            // 1. Save target window before touching overlay or losing focus
+            crate::injector::save_active_foreground_window();
+            spawn_connection_prewarm(app);
+
+            // 2. Start audio recording IMMEDIATELY with 0ms delay so not a single syllable is missed
+            let handle_rec = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state_rec = handle_rec.state::<AppState>();
+                if let Err(e) = start_recording(handle_rec.clone(), state_rec.clone()).await {
+                    eprintln!("Start recording error: {}", e);
+                    state_rec.is_recording.store(false, Ordering::SeqCst);
+                }
+            });
+
+            // 3. Capture active app context if enabled
+            let ctx = crate::context::get_active_app_context();
+            if state.context_aware_enabled.load(Ordering::SeqCst) {
+                if let Ok(mut guard) = state.active_app_context.lock() {
+                    *guard = Some(ctx.clone());
+                }
+            }
+            let is_terminal = ctx.app_category == "terminal";
+
+            state.is_capturing_selection.store(true, Ordering::SeqCst);
+            let handle = app.clone();
+            let mode_sz = mode.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = handle.state::<AppState>();
+
+                // 4. Capture selected text for Smart Edit mode
+                let capture = crate::smart_edit::capture_selected_text(is_terminal).await;
+                let has_selection = capture.selected_text.is_some();
+
+                if has_selection {
+                    state.is_smart_edit.store(true, Ordering::SeqCst);
+                    if let Ok(mut sel) = state.active_selected_text.lock() {
+                        *sel = capture.selected_text.clone();
+                    }
+                    if let Ok(mut base) = state.last_base_text.lock() {
+                        *base = capture.selected_text.clone();
+                    }
+                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
+                        *snap = capture.previous_clipboard;
+                    }
+                } else {
+                    state.is_smart_edit.store(false, Ordering::SeqCst);
+                    if let Ok(mut sel) = state.active_selected_text.lock() {
+                        *sel = None;
+                    }
+                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
+                        *snap = None;
+                    }
+                }
+                state.is_capturing_selection.store(false, Ordering::SeqCst);
+
+                // 5. Now display overlay HUD ONLY if this session is still active (prevents race condition cancelling processing)
+                if is_current_session(session_id) && SESSION_PHASE.load(Ordering::SeqCst) == PHASE_RECORDING {
+                    if let Some(window) = handle.get_webview_window("main") {
+                        commands::apply_pure_window_attributes(&window);
+                        let _ = commands::sync_window_size(handle.clone(), mode_sz).await;
+                        let _ = window.show();
+                        commands::apply_pure_window_attributes(&window);
+
+                        let preview = capture.selected_text.as_ref().map(|t| t.chars().take(80).collect::<String>());
+                        emit_ui(&handle, session_id, "recording", has_selection, Some(serde_json::json!({
+                            "hasSelection": has_selection,
+                            "selectionPreview": preview,
+                        })));
+                    }
+                }
+            });
+        } else {
+            // Interactive Mode (Toggle-To-Start / Toggle-To-Stop)
+            if is_currently_recording {
+                // Ignore auto-repeat key burst when pressing hotkey (debounce threshold 400ms)
+                if let Ok(guard) = RECORDING_START_INSTANT.lock() {
+                    if let Some(start_time) = *guard {
+                        if start_time.elapsed() < std::time::Duration::from_millis(400) {
+                            return;
+                        }
+                    }
+                }
+
+                let is_smart = state.is_smart_edit.load(Ordering::SeqCst);
+                SESSION_PHASE.store(PHASE_PROCESSING, Ordering::SeqCst);
+                emit_ui(app, RECORDING_SESSION_ID.load(Ordering::SeqCst), "processing", is_smart, None);
+
+                let handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = handle.state::<AppState>();
+                    match stop_recording_and_process(handle.clone(), state).await {
+                        Ok(transcript) => {
+                            let _ = handle.emit("transcription-result", transcript);
+                        }
+                        Err(e) => {
+                            let _ = handle.emit("transcription-error", e);
+                        }
+                    }
+                });
+                return;
+            }
+
+            let session_id = begin_session();
+            state.is_recording.store(true, Ordering::SeqCst);
+            if let Ok(mut guard) = RECORDING_START_INSTANT.lock() {
+                *guard = Some(Instant::now());
+            }
+            crate::injector::save_active_foreground_window();
+            spawn_connection_prewarm(app);
+
+            // Start audio recording immediately
+            let handle_rec = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let state_rec = handle_rec.state::<AppState>();
+                if let Err(e) = start_recording(handle_rec.clone(), state_rec.clone()).await {
+                    eprintln!("Start recording error: {}", e);
+                    state_rec.is_recording.store(false, Ordering::SeqCst);
+                }
+            });
+
+            let ctx = crate::context::get_active_app_context();
+            if state.context_aware_enabled.load(Ordering::SeqCst) {
+                if let Ok(mut guard) = state.active_app_context.lock() {
+                    *guard = Some(ctx.clone());
+                }
+            }
+            let is_terminal = ctx.app_category == "terminal";
+
+            state.is_capturing_selection.store(true, Ordering::SeqCst);
+            let handle = app.clone();
+            let mode_sz = mode.clone();
+            tauri::async_runtime::spawn(async move {
+                let state = handle.state::<AppState>();
+
+                let capture = crate::smart_edit::capture_selected_text(is_terminal).await;
+                let has_selection = capture.selected_text.is_some();
+
+                if has_selection {
+                    state.is_smart_edit.store(true, Ordering::SeqCst);
+                    if let Ok(mut sel) = state.active_selected_text.lock() {
+                        *sel = capture.selected_text.clone();
+                    }
+                    if let Ok(mut base) = state.last_base_text.lock() {
+                        *base = capture.selected_text.clone();
+                    }
+                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
+                        *snap = capture.previous_clipboard;
+                    }
+                } else {
+                    state.is_smart_edit.store(false, Ordering::SeqCst);
+                    if let Ok(mut sel) = state.active_selected_text.lock() {
+                        *sel = None;
+                    }
+                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
+                        *snap = None;
+                    }
+                }
+                state.is_capturing_selection.store(false, Ordering::SeqCst);
+
+                if is_current_session(session_id) && SESSION_PHASE.load(Ordering::SeqCst) == PHASE_RECORDING {
+                    if let Some(window) = handle.get_webview_window("main") {
+                        commands::apply_pure_window_attributes(&window);
+                        let _ = commands::sync_window_size(handle.clone(), mode_sz).await;
+                        let _ = window.show();
+                        commands::apply_pure_window_attributes(&window);
+
+                        let preview = capture.selected_text.as_ref().map(|t| t.chars().take(80).collect::<String>());
+                        emit_ui(&handle, session_id, "recording", has_selection, Some(serde_json::json!({
+                            "hasSelection": has_selection,
+                            "selectionPreview": preview,
+                        })));
+                    }
+                }
+            });
+        }
+    } else {
+        if mode == "push_to_talk" {
+            // If auto-stopped by 90s limit or silence timeout while key was physically held, release is a clean no-op
+            if crate::audio::AUTO_STOP_TRIGGERED.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            if state.is_recording.load(Ordering::SeqCst) {
+                let session_id = RECORDING_SESSION_ID.load(Ordering::SeqCst);
+                // A second release for the same session (duplicate OS event) is ignored.
+                if RELEASED_SESSION.swap(session_id, Ordering::SeqCst) == session_id {
+                    return;
+                }
+                // Flip the phase before anything else so a late "recording"
+                // event from the selection-capture task is ignored.
+                SESSION_PHASE.store(PHASE_PROCESSING, Ordering::SeqCst);
+                start_latency_clock();
+                tauri::async_runtime::spawn(process_ptt_session(app.clone(), session_id));
+            }
+        }
+    }
 }
 
 pub fn run() {
@@ -401,232 +675,7 @@ pub fn run() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
-                    let state = app.state::<AppState>();
-                    let mode = {
-                        state.dictation_mode.lock().map(|g| g.clone()).unwrap_or_else(|_| "interactive".to_string())
-                    };
-
-                    if event.state() == ShortcutState::Pressed {
-                        crate::injector::suppress_alt_menu_activation();
-
-                        // Check if API key is configured
-                        let has_api_key = keys::ApiKeys::resolve(&state).any();
-
-                        if !has_api_key {
-                            if let Some(dashboard_window) = app.get_webview_window("dashboard") {
-                                let _ = dashboard_window.show();
-                                let _ = dashboard_window.set_focus();
-                            }
-                            return;
-                        }
-
-                        let is_currently_recording = state.is_recording.load(Ordering::SeqCst);
-
-                        if mode == "push_to_talk" {
-                            if is_currently_recording {
-                                // Ignore Windows keyboard auto-repeat while key is held down
-                                return;
-                            }
-
-                            let session_id = begin_session();
-
-                            // Mark recording active immediately to prevent key repeat bursts
-                            state.is_recording.store(true, Ordering::SeqCst);
-                            if let Ok(mut guard) = RECORDING_START_INSTANT.lock() {
-                                *guard = Some(Instant::now());
-                            }
-
-                            // 1. Save target window before touching overlay or losing focus
-                            crate::injector::save_active_foreground_window();
-                            spawn_connection_prewarm(app);
-
-                            // 2. Start audio recording IMMEDIATELY with 0ms delay so not a single syllable is missed
-                            let handle_rec = app.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let state_rec = handle_rec.state::<AppState>();
-                                if let Err(e) = start_recording(handle_rec.clone(), state_rec.clone()).await {
-                                    eprintln!("Start recording error: {}", e);
-                                    state_rec.is_recording.store(false, Ordering::SeqCst);
-                                }
-                            });
-
-                            // 3. Capture active app context if enabled
-                            let ctx = crate::context::get_active_app_context();
-                            if state.context_aware_enabled.load(Ordering::SeqCst) {
-                                if let Ok(mut guard) = state.active_app_context.lock() {
-                                    *guard = Some(ctx.clone());
-                                }
-                            }
-                            let is_terminal = ctx.app_category == "terminal";
-
-                            state.is_capturing_selection.store(true, Ordering::SeqCst);
-                            let handle = app.clone();
-                            let mode_sz = mode.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let state = handle.state::<AppState>();
-
-                                // 4. Capture selected text for Smart Edit mode
-                                let capture = crate::smart_edit::capture_selected_text(is_terminal).await;
-                                let has_selection = capture.selected_text.is_some();
-
-                                if has_selection {
-                                    state.is_smart_edit.store(true, Ordering::SeqCst);
-                                    if let Ok(mut sel) = state.active_selected_text.lock() {
-                                        *sel = capture.selected_text.clone();
-                                    }
-                                    if let Ok(mut base) = state.last_base_text.lock() {
-                                        *base = capture.selected_text.clone();
-                                    }
-                                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
-                                        *snap = capture.previous_clipboard;
-                                    }
-                                } else {
-                                    state.is_smart_edit.store(false, Ordering::SeqCst);
-                                    if let Ok(mut sel) = state.active_selected_text.lock() {
-                                        *sel = None;
-                                    }
-                                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
-                                        *snap = None;
-                                    }
-                                }
-                                state.is_capturing_selection.store(false, Ordering::SeqCst);
-
-                                // 5. Now display overlay HUD ONLY if this session is still active (prevents race condition cancelling processing)
-                                if is_current_session(session_id) && SESSION_PHASE.load(Ordering::SeqCst) == PHASE_RECORDING {
-                                    if let Some(window) = handle.get_webview_window("main") {
-                                        commands::apply_pure_window_attributes(&window);
-                                        let _ = commands::sync_window_size(handle.clone(), mode_sz).await;
-                                        let _ = window.show();
-                                        commands::apply_pure_window_attributes(&window);
-
-                                        let preview = capture.selected_text.as_ref().map(|t| t.chars().take(80).collect::<String>());
-                                        emit_ui(&handle, session_id, "recording", has_selection, Some(serde_json::json!({
-                                            "hasSelection": has_selection,
-                                            "selectionPreview": preview,
-                                        })));
-                                    }
-                                }
-                            });
-                        } else {
-                            // Interactive Mode (Toggle-To-Start / Toggle-To-Stop)
-                            if is_currently_recording {
-                                // Ignore auto-repeat key burst when pressing hotkey (debounce threshold 400ms)
-                                if let Ok(guard) = RECORDING_START_INSTANT.lock() {
-                                    if let Some(start_time) = *guard {
-                                        if start_time.elapsed() < std::time::Duration::from_millis(400) {
-                                            return;
-                                        }
-                                    }
-                                }
-
-                                let is_smart = state.is_smart_edit.load(Ordering::SeqCst);
-                                SESSION_PHASE.store(PHASE_PROCESSING, Ordering::SeqCst);
-                                emit_ui(app, RECORDING_SESSION_ID.load(Ordering::SeqCst), "processing", is_smart, None);
-
-                                let handle = app.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    let state = handle.state::<AppState>();
-                                    match stop_recording_and_process(state).await {
-                                        Ok(transcript) => {
-                                            let _ = handle.emit("transcription-result", transcript);
-                                        }
-                                        Err(e) => {
-                                            let _ = handle.emit("transcription-error", e);
-                                        }
-                                    }
-                                });
-                                return;
-                            }
-
-                            let session_id = begin_session();
-                            state.is_recording.store(true, Ordering::SeqCst);
-                            if let Ok(mut guard) = RECORDING_START_INSTANT.lock() {
-                                *guard = Some(Instant::now());
-                            }
-                            crate::injector::save_active_foreground_window();
-                            spawn_connection_prewarm(app);
-
-                            // Start audio recording immediately
-                            let handle_rec = app.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let state_rec = handle_rec.state::<AppState>();
-                                if let Err(e) = start_recording(handle_rec.clone(), state_rec.clone()).await {
-                                    eprintln!("Start recording error: {}", e);
-                                    state_rec.is_recording.store(false, Ordering::SeqCst);
-                                }
-                            });
-
-                            let ctx = crate::context::get_active_app_context();
-                            if state.context_aware_enabled.load(Ordering::SeqCst) {
-                                if let Ok(mut guard) = state.active_app_context.lock() {
-                                    *guard = Some(ctx.clone());
-                                }
-                            }
-                            let is_terminal = ctx.app_category == "terminal";
-
-                            state.is_capturing_selection.store(true, Ordering::SeqCst);
-                            let handle = app.clone();
-                            let mode_sz = mode.clone();
-                            tauri::async_runtime::spawn(async move {
-                                let state = handle.state::<AppState>();
-
-                                let capture = crate::smart_edit::capture_selected_text(is_terminal).await;
-                                let has_selection = capture.selected_text.is_some();
-
-                                if has_selection {
-                                    state.is_smart_edit.store(true, Ordering::SeqCst);
-                                    if let Ok(mut sel) = state.active_selected_text.lock() {
-                                        *sel = capture.selected_text.clone();
-                                    }
-                                    if let Ok(mut base) = state.last_base_text.lock() {
-                                        *base = capture.selected_text.clone();
-                                    }
-                                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
-                                        *snap = capture.previous_clipboard;
-                                    }
-                                } else {
-                                    state.is_smart_edit.store(false, Ordering::SeqCst);
-                                    if let Ok(mut sel) = state.active_selected_text.lock() {
-                                        *sel = None;
-                                    }
-                                    if let Ok(mut snap) = state.smart_edit_clipboard_snapshot.lock() {
-                                        *snap = None;
-                                    }
-                                }
-                                state.is_capturing_selection.store(false, Ordering::SeqCst);
-
-                                if is_current_session(session_id) && SESSION_PHASE.load(Ordering::SeqCst) == PHASE_RECORDING {
-                                    if let Some(window) = handle.get_webview_window("main") {
-                                        commands::apply_pure_window_attributes(&window);
-                                        let _ = commands::sync_window_size(handle.clone(), mode_sz).await;
-                                        let _ = window.show();
-                                        commands::apply_pure_window_attributes(&window);
-
-                                        let preview = capture.selected_text.as_ref().map(|t| t.chars().take(80).collect::<String>());
-                                        emit_ui(&handle, session_id, "recording", has_selection, Some(serde_json::json!({
-                                            "hasSelection": has_selection,
-                                            "selectionPreview": preview,
-                                        })));
-                                    }
-                                }
-                            });
-                        }
-                    } else if event.state() == ShortcutState::Released {
-                        if mode == "push_to_talk" {
-                            // If auto-stopped by 90s limit or silence timeout while key was physically held, release is a clean no-op
-                            if crate::audio::AUTO_STOP_TRIGGERED.swap(false, Ordering::SeqCst) {
-                                return;
-                            }
-                            if state.is_recording.load(Ordering::SeqCst) {
-                                // Flip the phase before anything else so a late "recording"
-                                // event from the selection-capture task is ignored.
-                                SESSION_PHASE.store(PHASE_PROCESSING, Ordering::SeqCst);
-                                start_latency_clock();
-                                let session_id = RECORDING_SESSION_ID.load(Ordering::SeqCst);
-                                tauri::async_runtime::spawn(process_ptt_session(app.clone(), session_id));
-                            }
-                        }
-                    }
+                    handle_hotkey(app, event.state() == ShortcutState::Pressed);
                 })
                 .build(),
         )
@@ -703,7 +752,9 @@ pub fn run() {
                 .store(commands::get_saved_streaming_enabled(), Ordering::SeqCst);
 
             // Register Saved Global Hotkeys cleanly
-            commands::sync_all_registered_hotkeys(&app.handle());
+            if let Err(err) = commands::sync_all_registered_hotkeys(&app.handle()) {
+                eprintln!("Hotkey registration failed: {}", err);
+            }
 
             // Configure Tray Menu
             let dashboard_i = MenuItem::with_id(app, "dashboard", "Open Dashboard", true, None::<&str>)?;
@@ -779,4 +830,25 @@ pub fn run() {
 
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod hotkey_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_keys_are_rejected_not_mapped_to_d() {
+        assert!(parse_shortcut_str("Ctrl + Alt + Ö").is_none());
+        assert!(parse_shortcut_str("Hyper").is_none());
+        assert!(parse_shortcut_str("ScrollLock").is_some());
+        assert!(parse_shortcut_str("Ctrl + Shift + Space").is_some());
+    }
+
+    #[test]
+    fn duplicate_edges_are_dropped() {
+        assert!(is_new_edge(false, true), "first press");
+        assert!(!is_new_edge(true, true), "repeat press while held");
+        assert!(is_new_edge(true, false), "first release");
+        assert!(!is_new_edge(false, false), "second release for the same press");
+    }
 }
